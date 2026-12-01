@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod caret;
 mod config;
 mod diag;
 mod edit;
@@ -119,6 +120,8 @@ impl Session {
             engine_generation: AtomicU64::new(0),
             events: tx,
             pending: Mutex::new(BTreeMap::new()),
+            pending_caret: Mutex::new(None),
+            latest_caret: AtomicU64::new(0),
             pending_signal: unbounded(),
             bg_signal: unbounded(),
             shutdown: AtomicBool::new(false),

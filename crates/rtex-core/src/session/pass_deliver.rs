@@ -385,6 +385,7 @@ fn warm_engine(s: &Shared, rev: Revision, eligible_strict: &[ParaId]) {
                 // font instances are loaded before the first real keystroke
                 let warm = format!("{} \\emph{{warm}} \\textbf{{warm}} \\textit{{warm}} \\textsc{{warm}} {{\\small warm}} $x^2_i + \\alpha \\sum \\frac{{1}}{{2}} \\mathbf{{v}}$", text.trim_end_matches('\n'));
                 e.insert(FastRequest {
+                    caret_id: None,
                     warmup: true,
                     par_id: id,
                     edit_id: 0,

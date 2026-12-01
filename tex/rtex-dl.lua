@@ -266,15 +266,16 @@ end
 -- M.paragraph; records are written as they are produced, META/FONT/FLAG records last.
 -- Returns bytes, line count, glyph count, width, height, depth, flags table.
 -- `extra_inserts`: inserts the box cannot hold (margin notes refused in a box), counted in META.
-function M.paragraph_binary(boxnode, initial_color, extra_inserts)
+function M.paragraph_binary(boxnode, initial_color, extra_inserts, caret_attribute)
   local box = todirect(boxnode)
   local st = new_state_bin({ lines_at_top = true })
+  st.caret_attribute = caret_attribute
   if initial_color and initial_color ~= "" then st:emit({ "c", 0, 0, initial_color }) end
   local w, h, d = getwhd(box)
   vlist_out(st, box, 0, 0)
   st.inserts = st.inserts + (extra_inserts or 0)
   local bytes = finish_binary(st, 0, w, h, d, 0, 0, 0, 0, st.inserts)
-  return bytes, st.nlines, st.glyphs, w, h, d, st.flags, st.inserts
+  return bytes, st.nlines, st.glyphs, w, h, d, st.flags, st.inserts, st.caret
 end
 
 -- Internals exposed for profiling (rtex-serve.lua `profile` op).

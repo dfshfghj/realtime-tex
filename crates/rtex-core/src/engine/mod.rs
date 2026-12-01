@@ -376,6 +376,19 @@ impl FastServer {
         Ok(())
     }
 
+    pub(crate) fn send_caret(
+        &mut self,
+        req: i64,
+        ctx: i64,
+        source: &str,
+        pics: &str,
+    ) -> Result<()> {
+        let mut frame = Self::encode_compile(req, ctx, source, pics);
+        frame[0] = b'K';
+        self.stdin.write_all(&frame)?;
+        Ok(())
+    }
+
     /// Compile one paragraph; blocking. Returns the result and host-side timing.
     pub fn compile(&mut self, ctx: i64, source: &str) -> Result<(CompileResult, RoundTrip)> {
         self.compile_with_pics(ctx, source, "")

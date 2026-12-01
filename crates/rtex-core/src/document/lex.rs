@@ -29,6 +29,115 @@ pub(crate) fn is_verbatim_env(name: &str) -> bool {
             .any(|p| n.contains(p))
 }
 
+/// Recognize explicit math delimiters at a source boundary. TeX itself decides
+/// whether the inserted character is accepted and reaches the typeset math list.
+pub(crate) fn in_math_at(source: &str, offset: usize) -> bool {
+    let mut math = Vec::new();
+    let mut depth = 0usize;
+    let mut at = 0;
+    while at < offset {
+        let rest = &source[at..];
+        let ch = rest.chars().next().unwrap();
+        let mut len = ch.len_utf8();
+        let (mut opener, mut closer) = (None, None);
+        match ch {
+            '%' => len = rest.find('\n').unwrap_or(rest.len()),
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                math.retain(|&(_, d)| d <= depth);
+            }
+            '$' => {
+                if rest.starts_with("$$") && math.last() != Some(&("$", depth)) {
+                    len = 2;
+                }
+                let delimiter = &rest[..len];
+                opener = Some(delimiter);
+                closer = Some(delimiter);
+            }
+            '\\' => {
+                let tail = &rest[1..];
+                let word_len = tail.bytes().take_while(u8::is_ascii_alphabetic).count();
+                if word_len == 0 {
+                    len += tail.chars().next().map_or(0, char::len_utf8);
+                    match &rest[..len] {
+                        "\\(" => opener = Some("\\)"),
+                        "\\[" => opener = Some("\\]"),
+                        "\\)" | "\\]" => closer = Some(&rest[..len]),
+                        _ => {}
+                    }
+                } else {
+                    len += word_len;
+                    let word = &rest[1..len];
+                    let arg = rest[len..].trim_start_matches([' ', '\t', '\r', '\n']);
+                    if word == "verb" {
+                        len += usize::from(rest[len..].starts_with('*'));
+                        let arg = rest[len..].split('\n').next().unwrap();
+                        if let Some(delim) = arg.chars().next() {
+                            let body = delim.len_utf8();
+                            len += arg[body..].find(delim).map_or(arg.len(), |i| i + 2 * body);
+                        }
+                    } else if matches!(word, "begin" | "end") {
+                        if let Some((name, after)) =
+                            arg.strip_prefix('{').and_then(|s| s.split_once('}'))
+                        {
+                            len = rest.len() - after.len();
+                            if word == "begin" && is_verbatim_env(name) {
+                                let end = format!("\\end{{{name}}}");
+                                len += after.find(&end).map_or(after.len(), |i| i + end.len());
+                            } else if matches!(
+                                name.trim_end_matches('*'),
+                                "math"
+                                    | "displaymath"
+                                    | "equation"
+                                    | "eqnarray"
+                                    | "align"
+                                    | "alignat"
+                                    | "aligned"
+                                    | "alignedat"
+                                    | "gather"
+                                    | "gathered"
+                                    | "multline"
+                                    | "multlined"
+                                    | "flalign"
+                                    | "split"
+                                    | "cases"
+                                    | "dcases"
+                                    | "rcases"
+                                    | "drcases"
+                                    | "matrix"
+                                    | "pmatrix"
+                                    | "bmatrix"
+                                    | "Bmatrix"
+                                    | "vmatrix"
+                                    | "Vmatrix"
+                                    | "smallmatrix"
+                            ) {
+                                if word == "begin" {
+                                    opener = Some(name);
+                                } else {
+                                    closer = Some(name);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if at + len > offset {
+            return !math.is_empty() || opener.is_some();
+        }
+        if closer.is_some_and(|end| math.last() == Some(&(end, depth))) {
+            math.pop();
+        } else if let Some(start) = opener {
+            math.push((start, depth));
+        }
+        at += len;
+    }
+    !math.is_empty()
+}
+
 /// `line` with the argument of every `\verb<c>…<c>` (and `\verb*`) blanked, delimiters
 /// included, byte for byte (offsets are kept).
 pub(super) fn blank_verb(line: &str) -> String {

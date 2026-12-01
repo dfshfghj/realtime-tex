@@ -79,12 +79,32 @@ pub struct ParagraphPlacement {
     pub kind: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaretStatus {
+    Text,
+    Hold,
+    Queued,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "event")]
 // ParagraphUpdate carries its display list inline: an event is moved once, through a channel,
 // and boxing the field would change the public type hosts match on for no measurable gain
 #[allow(clippy::large_enum_variant)]
 pub enum Event {
+    CaretUpdate {
+        id: u64,
+        par_id: ParaId,
+        versions: Versions,
+        page: i64,
+        x: i64,
+        y: i64,
+        height: i64,
+        depth: i64,
+        fragments: Vec<Fragment>,
+        dl: DisplayList,
+    },
     ParagraphUpdate {
         par_id: ParaId,
         edit_id: u64,

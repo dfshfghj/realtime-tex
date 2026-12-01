@@ -89,6 +89,15 @@ pub fn run(
         let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
         let reply = match cmd {
             "edit" => edit_command(&session, &v),
+            "caret" => match (v["path"].as_str(), v["byte"].as_u64(), v["id"].as_u64()) {
+                (Some(path), Some(byte), Some(id)) => {
+                    let status = session.move_caret(path, byte as usize, id);
+                    serde_json::json!({"reply": "caret", "status": status})
+                }
+                _ => {
+                    serde_json::json!({"reply": "error", "message": "expected caret path, byte and id"})
+                }
+            },
             "set_document" => {
                 let path = v
                     .get("path")

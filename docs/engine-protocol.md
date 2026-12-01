@@ -82,6 +82,12 @@ C <req> <ctx> <len> <plen>\n<len bytes of source><plen bytes of JSON>
 environments in the source, each with the 1-based source `line` its `\begin` is on. A picture
 with an entry is placed from the cache, and one without is drawn.
 
+A `K` frame has the same shape and identifies a caret compile. Its source contains the
+single character U+F0000 at the editor's insertion point. The server gives it zero glyph
+dimensions in the math list and returns the marker's `row` (1-based), `x`, `y`, and the
+font metrics for drawing its caret (`height` and `depth`) in the result header.
+The marker's glyph is omitted from the display list.
+
 Everything else is one JSON object per line:
 
 | `op` | Fields | Reply |

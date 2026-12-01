@@ -264,6 +264,7 @@ fn make_event(e: Event) -> RtexEvent {
         Event::EngineState { .. } => (4, vec![]),
         Event::BackgroundScheduled { .. } => (5, vec![]),
         Event::PdfExported { .. } => (6, vec![]),
+        Event::CaretUpdate { dl, .. } => (7, vec![dl.to_binary()]),
     };
     // JSON without the display-list payloads (replaced by their byte sizes)
     let mut v = serde_json::to_value(&e).unwrap();

@@ -142,6 +142,7 @@ impl Session {
             self.shared.live.lock().unit(span.id).derived = Some(d);
         }
         let req = FastRequest {
+            caret_id: None,
             warmup: false,
             par_id: span.id,
             edit_id,

@@ -14,12 +14,23 @@ pub struct EngineError {
     pub line: Option<i64>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct CaretMarker {
+    pub row: usize,
+    pub x: i64,
+    pub y: i64,
+    pub height: i64,
+    pub depth: i64,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct CompileResult {
     pub req: i64,
     #[serde(default)]
     pub ctx: Option<i64>,
     pub status: String,
+    #[serde(default)]
+    pub caret: Option<CaretMarker>,
     #[serde(default)]
     pub errors: Vec<EngineError>,
     #[serde(default)]

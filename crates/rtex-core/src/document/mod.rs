@@ -13,7 +13,7 @@ pub use inputs::{
     transitive_inputs, FileSet,
 };
 pub use lex::strip_comment;
-pub(crate) use lex::{find_command, is_verbatim_env};
+pub(crate) use lex::{find_command, in_math_at, is_verbatim_env};
 pub use segment::fast_source;
 
 use serde::{Deserialize, Serialize};

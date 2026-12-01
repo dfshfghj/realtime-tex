@@ -10,6 +10,7 @@ local dl = dofile(kpse.find_file("rtex-dl.lua", "lua") or "rtex-dl.lua")
 local dlbin = dofile(kpse.find_file("rtex-dl-bin.lua", "lua") or "rtex-dl-bin.lua")
 local P = dofile(kpse.find_file("rtex-pic.lua", "lua") or "rtex-pic.lua")
 local counters = dofile(kpse.find_file("rtex-counters.lua", "lua") or "rtex-counters.lua")
+local caret = dofile(kpse.find_file("rtex-caret.lua", "lua") or "rtex-caret.lua")
 local gettime = os.gettimeofday
 local pack, format, floor = string.pack, string.format, math.floor
 local find, match, sub = string.find, string.match, string.sub
@@ -86,6 +87,7 @@ local function apply_body(cur)
   a = ctx.a_glues
   for i = 1, #a do local g = a[i]; setglue(g[1], g[2], g[3], g[4], g[5], g[6]) end
   if ctx.parshape and #ctx.parshape > 0 then tex.parshape = ctx.parshape end
+  if cur.caret_attribute then caret.setup() end
   cur.t_applied = gettime()
 end
 function S.apply()
@@ -190,7 +192,7 @@ function S.pic_write()
 end
 function S.pic_end() end
 
-function S.begin_compile(req_id, ctx_id, source, pics)
+function S.begin_compile(req_id, ctx_id, source, pics, with_caret)
   local ctx = S.contexts[ctx_id]
   if not ctx then
     send_error_result(req_id, ctx_id, "unknown context " .. tostring(ctx_id))
@@ -229,6 +231,9 @@ function S.begin_compile(req_id, ctx_id, source, pics)
                 t_read = S.t_read, t_decoded = S.t_decoded, names = cs_names(source),
                 lines = lines, pics_by_line = pics_by_line, pics_seen = 0, pics_used = 0 }
   S.current.meanings = meanings_of(S.current.names)
+  if with_caret then
+    S.current.caret_attribute = caret.install(function() return S.current and S.current.caret_attribute end)
+  end
   if test_error_marker and source:find(test_error_marker, 1, true) then S.current.test_error = true end
   S.images_used = false
   if trace_file then trace(format("begin req %s ctx %s bytes %d lines %d pics %s", tostring(req_id), tostring(ctx_id), #source, n, pics and #pics or 0)) end
@@ -400,9 +405,11 @@ finish_body = function(cur)
   if trace_file then trace("finish: fingerprint done") end
   local box = tex.box[S.boxnum]
   local bytes, nlines, nglyphs, bw, bh, bd, flags = "", 0, 0, 0, 0, 0, nil
+  local marker, _
   if box then
     -- traversal and serialization fused: records are written while walking the nodes
-    bytes, nlines, nglyphs, bw, bh, bd, flags = dl.paragraph_binary(box, cur.ctx.color, S.margin_notes)
+    bytes, nlines, nglyphs, bw, bh, bd, flags, _, marker =
+      dl.paragraph_binary(box, cur.ctx.color, S.margin_notes, cur.caret_attribute)
   end
   local t2 = gettime()
   if trace_file then trace(format("finish: traversal done, %d bytes", #bytes)) end
@@ -418,6 +425,7 @@ finish_body = function(cur)
     if S.images_used and next(S.images) then images = '"images":' .. json.encode(S.images) .. ',' end
     if cur.advanced then images = images .. '"counters":' .. json.encode(cur.advanced) .. ',' end
     if cur.leaks then images = images .. '"leaks":' .. json.encode(cur.leaks) .. ',' end
+    if marker then images = images .. '"caret":' .. json.encode(marker) .. ',' end
     if cur.pics_by_line then images = images .. '"pics_seen":' .. cur.pics_seen .. ',"pics_used":' .. cur.pics_used .. ',' end
     send_result_json(format(HEADER_FMT, cur.req, cur.ctx_id, st, nlines, nglyphs, images, bw, bh, bd, t_tex, t_trav,
       cur.font_changed and "true" or "false", #bytes,
@@ -603,8 +611,8 @@ function S.step()
   S.t_read = gettime()
   if not line then log("stdin closed"); S.stop(); return end
   local c = line:byte(1)
-  if c == 67 then -- 'C': compile frame
-    local req_id, ctx_id, len, plen = line:match("^C (%d+) (%-?%d+) (%d+) ?(%d*)$")
+  if c == 67 or c == 75 then -- 'C': compile; 'K': compile with a caret probe
+    local req_id, ctx_id, len, plen = line:match("^[CK] (%d+) (%-?%d+) (%d+) ?(%d*)$")
     if not req_id then
       send{ op = "error", message = "bad compile frame: " .. line }
       return
@@ -622,7 +630,7 @@ function S.step()
       if ok and type(v) == "table" then pics = v end
     end
     S.t_decoded = gettime()
-    local hok, herr = xpcall(S.begin_compile, debug.traceback, tonumber(req_id), tonumber(ctx_id), source, pics)
+    local hok, herr = xpcall(S.begin_compile, debug.traceback, tonumber(req_id), tonumber(ctx_id), source, pics, c == 75)
     if not hok then
       log("handler error: " .. tostring(herr))
       if trace_file then trace("internal error req " .. tostring(req_id) .. " in begin_compile: " .. tostring(herr)) end

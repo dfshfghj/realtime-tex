@@ -2,6 +2,7 @@
 //! collects results (direct or queued), and runs probes and warm-ups. `engine_server` starts and
 //! replaces the server; `engine_results` turns a result into a paragraph update or a demotion.
 
+use super::caret;
 use super::engine_results::*;
 use super::engine_server::*;
 use super::events::*;
@@ -111,11 +112,27 @@ impl EngineLoop {
         let srv = self.server.as_mut().unwrap();
         let result = srv.recv();
         srv.timeout = compile_timeout(&s.cfg);
-        let Some(fl) = s.link.lock().inflight.take() else {
+        let mut link = s.link.lock();
+        let Some(fl) = link.inflight.take() else {
             return true;
         };
+        if fl.req.caret_id.is_some()
+            && !matches!(&result, Ok(Response::Result(cr)) if cr.leaks.is_empty())
+        {
+            // Block direct edit dispatch until this server has been replaced.
+            link.writer = None;
+        }
+        drop(link);
         let failure = match result {
             Ok(Response::Result(cr)) => {
+                if fl.req.caret_id.is_some() {
+                    if !cr.leaks.is_empty() {
+                        self.drop_server();
+                    } else {
+                        caret::deliver(&s, fl.req, *cr);
+                    }
+                    return true;
+                }
                 let rt = crate::engine::RoundTrip {
                     total: fl.t0.elapsed(),
                     t_tex: Duration::from_micros(cr.t_tex_us as u64),
@@ -135,7 +152,9 @@ impl EngineLoop {
             Ok(other) => anyhow!("unexpected response {other:?}"),
             Err(e) => e,
         };
-        engine_failed(&s, &fl.req, failure, wanted_gen, self.server.as_ref());
+        if fl.req.caret_id.is_none() {
+            engine_failed(&s, &fl.req, failure, wanted_gen, self.server.as_ref());
+        }
         self.drop_server();
         true
     }
@@ -149,7 +168,8 @@ impl EngineLoop {
             let mut p = s.pending.lock();
             let key = p.keys().next().copied();
             key.and_then(|k| p.remove(&k))
-        };
+        }
+        .or_else(|| s.pending_caret.lock().take());
         if req.is_none()
             && self.server.is_some()
             && self.server_generation == wanted_gen
@@ -160,6 +180,9 @@ impl EngineLoop {
         }
         let mut req = req;
         if let Some(r) = &mut req {
+            if r.caret_id.is_some() && !caret::current(s, r) {
+                return None;
+            }
             if self.swapped_from == Some((r.versions.engine_generation, wanted_gen)) {
                 // queued for the server a standby replaced: same preamble, still valid
                 r.versions.engine_generation = wanted_gen;
@@ -176,6 +199,19 @@ impl EngineLoop {
     pub(super) fn serve(&mut self, mut req: FastRequest, wanted_gen: u64) {
         let s = self.s.clone();
         let mut link = s.link.lock();
+        if req.caret_id.is_some() {
+            if !caret::current(&s, &req) {
+                return;
+            }
+            if link.inflight.is_some() {
+                // A real edit took the idle server while we were preparing the caret.
+                let mut pending = s.pending_caret.lock();
+                if req.caret_id == Some(s.latest_caret.load(Ordering::SeqCst)) {
+                    pending.get_or_insert(req);
+                }
+                return;
+            }
+        }
         if !self.ensure_context(&mut link, &mut req, wanted_gen) {
             return;
         }
@@ -190,13 +226,20 @@ impl EngineLoop {
         link.next_req += 1;
         let t0 = Instant::now();
         let srv = self.server.as_mut().unwrap();
-        match srv.send_compile(req_id, req.seq, &req.source, &req.pics) {
+        let sent = if req.caret_id.is_some() {
+            srv.send_caret(req_id, req.seq, &req.source, &req.pics)
+        } else {
+            srv.send_compile(req_id, req.seq, &req.source, &req.pics)
+        };
+        match sent {
             Ok(()) => {
                 link.inflight = Some(InFlight { req, t0 });
             }
             Err(e) => {
                 drop(link);
-                engine_failed(&s, &req, e, wanted_gen, self.server.as_ref());
+                if req.caret_id.is_none() {
+                    engine_failed(&s, &req, e, wanted_gen, self.server.as_ref());
+                }
                 self.drop_server();
             }
         }
@@ -230,6 +273,9 @@ impl EngineLoop {
             }
         };
         let Some(ctx) = ctx else {
+            if req.caret_id.is_some() {
+                return false;
+            }
             parking_lot::MutexGuard::unlocked(link, || {
                 s.events
                     .send(Event::BackgroundScheduled {

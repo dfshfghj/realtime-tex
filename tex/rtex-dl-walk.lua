@@ -162,8 +162,19 @@ hlist_out = function(st, box, left, base_v)
           if ef ~= 0 then w = expand(w, ef) end
           ew[c] = w
         end
-        if math_owner then math_owner.glyph(st, n, cur_h + (xo or 0), base_v - (yo or 0), w) end
-        if e.virtual then
+        local is_caret = st.caret_attribute and getattribute(n, st.caret_attribute) == 1
+        if math_owner and not is_caret then math_owner.glyph(st, n, cur_h + (xo or 0), base_v - (yo or 0), w) end
+        if is_caret then
+          if st.cur and not st.caret then
+            -- Draw the caret at the current font size without adding ink or
+            -- changing the dimensions of the TeX box.
+            local digit = e.tfm and e.tfm.characters[49]
+            local h = digit and digit.height or (e.tfm and e.tfm.size or 655360) * 0.7
+            st.caret = { row = st.nlines, x = cur_h + (xo or 0),
+                         y = base_v - (yo or 0), height = tex_round(h),
+                         depth = tex_round(digit and digit.depth or 0) }
+          end
+        elseif e.virtual then
           sync_out(); st:emit_virtual(f, c, cur_h + (xo or 0), base_v - (yo or 0), ef); sync_in()
         elseif bin then
           -- hot path: append to the current glyph run (flat integer array)

@@ -266,6 +266,7 @@ line, on stdout:
 ```json
 {"cmd":"edit","path":"main.tex","start":1234,"end":1234,"text":" world"}
 {"cmd":"set_document","path":"chapters/intro.tex","text":"…whole file…"}
+{"cmd":"caret","path":"chapters/intro.tex","byte":1234,"id":8}
 {"cmd":"spans","path":"main.tex"}
 {"cmd":"status"}
 {"cmd":"request_layout"}
@@ -276,6 +277,12 @@ line, on stdout:
 Replies have a `"reply"` key (`"edit"`, `"spans"`, …, or `"error"`). Events have an `"event"`
 key (`"ParagraphUpdate"`, `"LayoutUpdate"`, …) with the fields above. Display lists are inline,
 in their JSON form.
+
+`caret` uses a UTF-8 byte offset and a host-assigned selection ID. The reply's `status`
+is `text` for ordinary source navigation, `hold` when math cannot be compiled in the
+current layout, or `queued`. A successful queued compile emits a `CaretUpdate` with its
+selection ID, live drawing and page coordinates. Keep the previous caret until a valid
+update arrives. Cursor requests leave the editable source and export unchanged.
 
 `start` and `end` are byte offsets into the file's UTF-8 text. A range that is reversed, runs
 past the end or splits a character gets `"reply": "error"`, as do an unknown file and a new

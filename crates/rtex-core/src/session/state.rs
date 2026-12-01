@@ -32,6 +32,8 @@ pub(super) enum ProbeVerdict {
 pub(super) const AFTER_HEADING_EVERYPAR: &str = "\\if@nobreak \\@nobreakfalse \\clubpenalty \\@M \\if@afterindent \\else {\\setbox \\z@ \\lastbox }\\fi \\else \\clubpenalty \\@clubpenalty \\everypar {}\\fi ";
 
 pub(super) struct FastRequest {
+    /// Speculative cursor request, with the host's selection serial.
+    pub(super) caret_id: Option<u64>,
     /// Internal warm-up compile: result is discarded, no event is emitted.
     pub(super) warmup: bool,
     pub(super) par_id: ParaId,
@@ -99,6 +101,8 @@ pub(super) struct Shared {
     /// Queued requests, latest per unit, served smallest id first (a split's halves in
     /// document order: the second chains its placement onto the first).
     pub(super) pending: Mutex<BTreeMap<ParaId, FastRequest>>,
+    pub(super) pending_caret: Mutex<Option<FastRequest>>,
+    pub(super) latest_caret: AtomicU64,
     pub(super) pending_signal: (Sender<()>, Receiver<()>),
     pub(super) bg_signal: (Sender<BgCmd>, Receiver<BgCmd>),
     pub(super) shutdown: AtomicBool,
