@@ -120,6 +120,7 @@ end
 -- NFSS selection string is built once.
 local tex_set, setglue = tex.set, tex.setglue
 local function install_context(id, ctx)
+  ctx.tikz_path_key = S.tikz_path_context(ctx)
   local ints, dims, glues = {}, {}, {}
   -- Contexts are installed while the server idles at the outer level, and the unit box
   -- inherits that level's parameters, so only integer and dimen parameters that differ from

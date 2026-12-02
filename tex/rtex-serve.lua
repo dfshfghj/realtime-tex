@@ -10,6 +10,8 @@ local dl = dofile(kpse.find_file("rtex-dl.lua", "lua") or "rtex-dl.lua")
 local dlbin = dofile(kpse.find_file("rtex-dl-bin.lua", "lua") or "rtex-dl-bin.lua")
 local P = dofile(kpse.find_file("rtex-pic.lua", "lua") or "rtex-pic.lua")
 local counters = dofile(kpse.find_file("rtex-counters.lua", "lua") or "rtex-counters.lua")
+local tikz_paths = dofile(kpse.find_file("rtex-tikz-paths.lua", "lua") or "rtex-tikz-paths.lua")
+local use_tikz_paths = os.getenv("RTEX_DISABLE_TIKZ_PATH_CACHE") ~= "1" and not os.getenv("RTEX_MATH_OWNER_ATTRIBUTE")
 local gettime = os.gettimeofday
 local pack, format, floor = string.pack, string.format, math.floor
 local find, match, sub = string.find, string.match, string.sub
@@ -81,6 +83,25 @@ local function internal_error(cur, where, err)
   if trace_file then trace("internal error req " .. tostring(cur and cur.req) .. " in " .. msg) end
   log("internal error in " .. msg)
   if cur and not cur.internal then cur.internal = msg end
+end
+
+function S.tikz_path_context(ctx)
+  if use_tikz_paths and ctx.kind == "env" and ctx.name == "tikzpicture" then
+    return json.encode(ctx)
+  end
+end
+
+function S.tikz_path(id)
+  local cur = S.current
+  local ok, hit, recording = xpcall(tikz_paths.begin, debug.traceback, cur and cur.tikz_paths, id)
+  if not ok then internal_error(cur, "tikz_path", hit) end
+  tex.sprint(S.cct, ok and hit and "\\@gobble" or (ok and recording and "\\rtexTikzPathMiss" or "\\@firstofone"))
+end
+
+function S.tikz_path_end()
+  local cur = S.current
+  local ok, err = xpcall(tikz_paths.finish, debug.traceback, cur and cur.tikz_paths)
+  if not ok then internal_error(cur, "tikz_path_end", err) end
 end
 
 -- Called from TeX (\luafunction) inside the paragraph \vbox group, before any text.
@@ -221,6 +242,11 @@ function S.begin_compile(req_id, ctx_id, source, pics)
   local font_changed = ftoks ~= last_nfss
   if font_changed then last_nfss = ftoks else ftoks = "" end
   if ctx.float then source = float_content(source, ctx.name) end
+  local names = cs_names(source)
+  local path_run
+  if ctx.tikz_path_key then
+    source, path_run = tikz_paths.prepare(source, ctx_id .. "\0" .. ctx.tikz_path_key)
+  end
   local lines = {}
   local n = 0
   -- the lines of the source (a plain search: gmatch("(.-)\n") is several times slower)
@@ -241,8 +267,8 @@ function S.begin_compile(req_id, ctx_id, source, pics)
     end
   end
   S.current = { req = req_id, ctx_id = ctx_id, ctx = ctx, font_changed = font_changed, t0 = 0,
-                t_read = S.t_read, t_decoded = S.t_decoded, names = cs_names(source),
-                lines = lines, pics_by_line = pics_by_line, pics_seen = 0, pics_used = 0 }
+                t_read = S.t_read, t_decoded = S.t_decoded, names = names,
+                lines = lines, pics_by_line = pics_by_line, pics_seen = 0, pics_used = 0, tikz_paths = path_run }
   S.current.meanings = meanings_of(S.current.names)
   if test_error_marker and source:find(test_error_marker, 1, true) then S.current.test_error = true end
   S.images_used = false
@@ -366,6 +392,10 @@ function S.finish()
   if trace_file then trace(format("finish req %s errors %d", tostring(cur.req), #S.errors)) end
   local ok, err = true, nil
   if not cur.internal then ok, err = xpcall(finish_body, debug.traceback, cur) end
+  if cur.tikz_paths then
+    tikz_paths.publish(cur.tikz_paths, ok and not cur.internal and #S.errors == 0 and not cur.leaks)
+    if trace_file then trace(format("tikz paths req %s hits %d misses %d", cur.req, cur.tikz_paths.hits, cur.tikz_paths.misses)) end
+  end
   if ok and not cur.internal then return end
   if not ok then internal_error(cur, "finish", err) end
   -- answer, whatever failed: the host must not wait out its watchdog. Counters go back to the

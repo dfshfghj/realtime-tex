@@ -204,4 +204,7 @@
 \ifx\pgfsys@invoke\rtex@pgf@invoke
   \protected\def\pgfsys@invoke#1{\directlua{rtex_serve.pgf_literal("\luaescapestring{#1}")}}
 \fi
+% The source span keeps its original tokens, which run only on a cache miss.
+\long\def\rtexTikzPath#1#2{\directlua{rtex_serve.tikz_path(#1)}{#2}}
+\long\def\rtexTikzPathMiss#1{#1\directlua{rtex_serve.tikz_path_end()}}
 \makeatother

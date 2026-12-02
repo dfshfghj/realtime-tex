@@ -55,6 +55,13 @@ display list cannot describe vector paths. Pages that contain them are drawn fro
 last pass instead (see [Rendering](#rendering)). Unchanged pictures are reused from an earlier
 pass, so they cost almost nothing.
 
+Standalone `tikzpicture` units can also reuse unchanged drawing statements during live compilation.
+The engine splits top-level statements at semicolons and complete loop bodies. It caches the
+LuaTeX nodes and bounds of independent numeric paths, sampled plots, unnamed labels and literal
+loops. Color, math-symbol and font-size definitions are checked in the live TeX context. Each edit
+recombines the bounds, so deleting or shortening a path can shrink the picture. References to named
+nodes, nested scopes, clipping, arbitrary macros and custom TikZ setup use regular picture compilation.
+
 ## Making it faster
 
 **Fonts make the biggest difference.** With fontspec's default settings, LuaTeX shapes every

@@ -117,6 +117,19 @@ impl FastServer {
         )?;
         let transport = Transport::create(work_dir)?;
         let mut cmd: Command = tl.lualatex_cmd(cwd);
+        // A preamble can redefine even built-in TikZ keys and math functions.
+        if [
+            "\\tikzset",
+            "\\tikzstyle",
+            "\\pgfkeys",
+            "\\pgfset",
+            "\\pgfmath",
+        ]
+        .iter()
+        .any(|command| preamble.contains(command))
+        {
+            cmd.env("RTEX_DISABLE_TIKZ_PATH_CACHE", "1");
+        }
         cmd.arg("-interaction=batchmode")
             .arg(format!(
                 "--output-directory={}",
