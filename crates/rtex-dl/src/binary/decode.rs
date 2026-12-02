@@ -221,6 +221,15 @@ pub fn decode(bytes: &[u8]) -> Result<DisplayList, BinError> {
                 let page = p.u32().map_err(malformed)? as i64;
                 let pages = p.u32().map_err(malformed)? as i64;
                 let file = p.str().map_err(malformed)?;
+                let bbox = if p.pos < p.b.len() {
+                    let mut bbox = [0; 4];
+                    for coord in &mut bbox {
+                        *coord = p.i32().map_err(malformed)? as Sp;
+                    }
+                    Some(bbox)
+                } else {
+                    None
+                };
                 dl.images.insert(
                     index.to_string(),
                     ImageInfo {
@@ -228,6 +237,7 @@ pub fn decode(bytes: &[u8]) -> Result<DisplayList, BinError> {
                         file,
                         page,
                         pages,
+                        bbox,
                     },
                 );
             }
@@ -304,10 +314,19 @@ pub fn decode(bytes: &[u8]) -> Result<DisplayList, BinError> {
                             data,
                         }
                     }
-                    0x23 => Item::Literal {
-                        mode: p.i32().map_err(malformed)? as i64,
-                        data: p.str().map_err(malformed)?,
-                    },
+                    0x23 => {
+                        let mode = p.i32().map_err(malformed)? as i64;
+                        let data = p.str().map_err(malformed)?;
+                        let origin = if p.pos < p.b.len() {
+                            Some([
+                                p.i32().map_err(malformed)? as Sp,
+                                p.i32().map_err(malformed)? as Sp,
+                            ])
+                        } else {
+                            None
+                        };
+                        Item::Literal { mode, data, origin }
+                    }
                     0x24 => {
                         let kind = p.str().map_err(malformed)?;
                         let detail = p.str().map_err(malformed)?;

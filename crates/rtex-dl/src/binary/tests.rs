@@ -206,6 +206,12 @@ fn sample() -> DisplayList {
                 Item::Literal {
                     mode: 0,
                     data: "q Q".into(),
+                    origin: Some([200, 300]),
+                },
+                Item::Literal {
+                    mode: -1,
+                    data: "pdf:legacy".into(),
+                    origin: None,
                 },
                 Item::Unsupported {
                     kind: "leaders".into(),
@@ -231,7 +237,17 @@ fn sample() -> DisplayList {
 }
 #[test]
 fn roundtrip() {
-    let dl = sample();
+    let mut dl = sample();
+    dl.images.insert(
+        "2".into(),
+        crate::ImageInfo {
+            index: 2,
+            file: "cached.pdf".into(),
+            page: 3,
+            pages: 3,
+            bbox: Some([60, 80, 860, 880]),
+        },
+    );
     let bytes = encode(&dl);
     assert_eq!(&bytes[..4], b"RTDL");
     let back = decode(&bytes).unwrap();

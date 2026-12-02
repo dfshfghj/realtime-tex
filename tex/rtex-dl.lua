@@ -6,7 +6,7 @@
 --   {"g", font_id, char, glyph_index, x, y_baseline, width, expansion_factor}
 --   {"r", x, y_top, width, height}                      rule
 --   {"c", stack, cmd, data}                             pdf_colorstack whatsit
---   {"l", mode, data}                                   pdf_literal whatsit (host passthrough)
+--   {"l", mode, data, x, y}                             pdf_literal whatsit with optional origin
 --   {"u", kind, detail}                                 unsupported node (page degraded)
 --   {"m", "on"|"off", x}                                math boundary marker
 --   {"i", index, x, y_top, width, height}               image (engine resource index)
@@ -149,7 +149,8 @@ function State:emit(item)
     elseif t == "c" then
       local cmd = item[3]; if type(cmd) ~= "number" then cmd = 255 end
       self:bin_rec(0x22, pack("<BBI2", cmd, 0, item[2] or 0) .. bstr(item[4]))
-    elseif t == "l" then self:bin_rec(0x23, pack("<i4", item[2] or 0) .. bstr(item[3]))
+    elseif t == "l" then self:bin_rec(0x23, pack("<i4", item[2] or 0) .. bstr(item[3]) ..
+        (item[4] and pack("<i4i4", item[4], item[5]) or ""))
     elseif t == "u" then self:bin_rec(0x24, bstr(item[2]) .. bstr(type(item[3]) == "table" and "" or item[3]))
     elseif t == "m" then self:bin_rec(0x25, pack("<Bi4", item[2] == "on" and 1 or 0, item[3]))
     elseif t == "i" then self:bin_rec(0x26, pack("<i4i4i4i4i4", item[2] or 0, item[3], item[4], item[5], item[6]))

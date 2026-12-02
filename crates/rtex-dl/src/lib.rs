@@ -92,7 +92,11 @@ pub enum Item {
         data: String,
     },
     /// pdf_literal / special passthrough (mode -1 = \special).
-    Literal { mode: i64, data: String },
+    Literal {
+        mode: i64,
+        data: String,
+        origin: Option<[Sp; 2]>,
+    },
     /// Something the extractor cannot represent; the page is degraded.
     Unsupported {
         kind: String,
@@ -140,7 +144,10 @@ impl Serialize for Item {
                 height,
             } => json!(["r", x, y_top, width, height]),
             Item::Color { stack, cmd, data } => json!(["c", stack, cmd, data]),
-            Item::Literal { mode, data } => json!(["l", mode, data]),
+            Item::Literal { mode, data, origin } => match origin {
+                Some([x, y]) => json!(["l", mode, data, x, y]),
+                None => json!(["l", mode, data]),
+            },
             Item::Unsupported { kind, detail } => json!(["u", kind, detail]),
             Item::Math { on, x } => json!(["m", if *on { "on" } else { "off" }, x]),
             Item::Image {
@@ -208,6 +215,11 @@ impl<'de> Deserialize<'de> for Item {
                     .and_then(|d| d.as_str())
                     .unwrap_or("")
                     .to_string(),
+                origin: if arr.len() > 3 {
+                    Some([g(3)?, g(4)?])
+                } else {
+                    None
+                },
             },
             "u" => Item::Unsupported {
                 kind: arr
@@ -309,6 +321,9 @@ pub struct ImageInfo {
     pub page: i64,
     #[serde(default)]
     pub pages: i64,
+    /// Cached picture crop [left, bottom, right, top] in PDF user space, in sp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bbox: Option<[Sp; 4]>,
 }
 
 /// Host-supplied math ownership, observed before virtual-font expansion. Coordinates use

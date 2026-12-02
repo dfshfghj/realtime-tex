@@ -199,4 +199,9 @@
 %    margin_note), which makes the result say that the page builder places part of the unit.
 \AddToHook{cmd/marginpar/before}{\directlua{rtex_serve.margin_note()}}
 %
+% Keep the LuaTeX PGF driver's origin literals readable in the live box.
+\def\rtex@pgf@invoke#1{\pdfextension literal{#1}}
+\ifx\pgfsys@invoke\rtex@pgf@invoke
+  \protected\def\pgfsys@invoke#1{\directlua{rtex_serve.pgf_literal("\luaescapestring{#1}")}}
+\fi
 \makeatother

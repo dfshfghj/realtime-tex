@@ -36,6 +36,14 @@ end
 
 local function log(msg) texio.write_nl("log", "rtex-serve: " .. msg) end
 
+-- LuaTeX versions that cannot read token-backed PDF literal data still expose
+-- string-backed nodes. Keep the live PGF stream in that form for traversal.
+function S.pgf_literal(data)
+  local literal = node.new("whatsit", "pdf_literal")
+  literal.mode, literal.data = 0, data
+  node.write(literal)
+end
+
 -- Test seam: with $RTEX_TEST_FINISH_ERROR set to a marker string, a compile whose source
 -- contains the marker fails inside finish (tests of the internal-error path).
 local test_error_marker = os.getenv("RTEX_TEST_FINISH_ERROR")
@@ -185,8 +193,15 @@ function S.pic_begin(env)
   end
 end
 function S.pic_write()
-  local ok, err = xpcall(P.write, debug.traceback, S.picctl, S.cache_images)
-  if not ok then internal_error(S.current, "pic_write", err) end
+  local ok, index, entry = xpcall(P.write, debug.traceback, S.picctl, S.cache_images)
+  local cur = S.current
+  if not ok then
+    internal_error(cur, "pic_write", index)
+  elseif index and cur then
+    -- A cache hit can come from a different revision than the installed layout.
+    cur.cached_images = cur.cached_images or {}
+    cur.cached_images[tostring(index)] = { index = index, file = entry.pdf, page = entry.page, bbox = entry.bbox }
+  end
 end
 function S.pic_end() end
 
@@ -415,7 +430,12 @@ finish_body = function(cur)
       t_tex_us = t_tex, t_traverse_us = t_trav, t_pack_us = 0, font_changed = cur.font_changed, dl_bytes = #bytes }, bytes)
   else
     local images = ""
-    if S.images_used and next(S.images) then images = '"images":' .. json.encode(S.images) .. ',' end
+    local info = cur.cached_images
+    if S.images_used and next(S.images) then
+      info = info or {}
+      for k, v in pairs(S.images) do info[k] = v end
+    end
+    if info then images = '"images":' .. json.encode(info) .. ',' end
     if cur.advanced then images = images .. '"counters":' .. json.encode(cur.advanced) .. ',' end
     if cur.leaks then images = images .. '"leaks":' .. json.encode(cur.leaks) .. ',' end
     if cur.pics_by_line then images = images .. '"pics_seen":' .. cur.pics_seen .. ',"pics_used":' .. cur.pics_used .. ',' end

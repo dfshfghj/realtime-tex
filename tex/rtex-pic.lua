@@ -86,8 +86,10 @@ function P.write(c, cached)
   c.pending = nil
   if not p then return end
   local n = img.node(p.img)
-  if n.index and cached then cached[n.index] = true end
+  local index = n.index
+  if index and cached then cached[index] = true end
   node.write(n)
+  return index, p.entry
 end
 
 return P

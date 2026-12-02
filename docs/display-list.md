@@ -63,9 +63,10 @@ compare file, subfont, size, slant, extend and squeeze (`FontDesc::key()` in Rus
 A picture taken from the picture cache appears as
 `UNSUPPORTED { kind: "cached_picture", detail: "<index> <x> <top> <width> <height>" }`. That is
 the picture's rectangle in the list's coordinates, and the page carries the `pic_cache` flag. In
-a live result, this tells a host that draws the page from the PDF where the picture now stands.
-It can copy that rectangle from its rendering of the layout PDF (same size) before drawing the
-unit's rows.
+a live result, the matching `IMAGE_INFO` gives the cached PDF, page, and crop in PDF user
+space (scaled points, `[left, bottom, right, top]`). Rasterize that crop directly for the
+live rectangle. Older results may carry only the rectangle and rely on pixels from the
+installed layout PDF.
 
 ## Binary encoding
 
@@ -102,11 +103,11 @@ Records, until END: u8 tag, u32 payload_length, payload
   0x21 RULE        i32 x, i32 y_top, i32 width, i32 height
   0x22 COLOR       u8 cmd (0 set, 1 push, 2 pop, 3 current, 255 unknown), u8 reserved,
                    u16 stack, str data
-  0x23 LITERAL     i32 mode, str data                 raw PDF literal or \special (mode −1)
+  0x23 LITERAL     i32 mode, str data, optional i32 x, y   raw PDF literal or \special (mode −1)
   0x24 UNSUPPORTED str kind, str detail
   0x25 MATH        u8 on, i32 x                       inline math boundary, for hit-testing
   0x26 IMAGE       i32 resource_index, i32 x, i32 y_top, i32 width, i32 height
-  0x27 IMAGE_INFO  u32 resource_index, u32 page, u32 pages, str file
+  0x27 IMAGE_INFO  u32 resource_index, u32 page, u32 pages, str file, optional i32[4] bbox
   0x28 MATRIX      u8 op (0 save, 1 set, 2 restore), i32 x, i32 y, str data ("a b c d")
   0x29 MATH_OWNERS u32 n, n × { i32 owner, u32 font, u32 char, i32 left, i32 top, i32 right,
                    i32 bottom }, u32 m, m × { i32 owner, u8 role, u8 empty, u16 reserved,
@@ -146,7 +147,7 @@ content. `rtex serve` sends display lists in this form.
 | `["g", font, char, index, x, y, advance, expansion]` | `index` is null for TFM fonts | glyph |
 | `["r", x, y_top, w, h]` | | rule |
 | `["c", stack, cmd, data]` | `cmd`: 0 set, 1 push, 2 pop, 3 current | colour |
-| `["l", mode, data]` | | PDF literal or `\special{pdf:…}`; degrades the list. Other specials draw nothing in the PDF and are left out |
+| `["l", mode, data, x?, y?]` | | PDF literal or `\special{pdf:…}`; degrades the list. Optional origin in display-list coordinates, used by the VS Code live overlay for PGF vector paths in origin mode. Other specials draw nothing in the PDF and are left out |
 | `["u", kind, detail]` | | something not representable; degrades the list |
 | `["m", "on"\|"off", x]` | | inline math boundary |
 | `["i", index, x, y_top, w, h]` | | image |

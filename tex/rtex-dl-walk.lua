@@ -63,9 +63,9 @@ end
 
 local RUNNING = -1073741824  -- null_flag: running dimension for rules
 local RS = node.subtypes("rule")
-local RULE_IMAGE, RULE_EMPTY, RULE_USER, RULE_OUTLINE = 2, 3, 4, 9
+local RULE_BOX, RULE_IMAGE, RULE_EMPTY, RULE_USER, RULE_OUTLINE = 1, 2, 3, 4, 9
 for k, v in pairs(RS) do
-  if v == "image" then RULE_IMAGE = k elseif v == "empty" then RULE_EMPTY = k
+  if v == "box" then RULE_BOX = k elseif v == "image" then RULE_IMAGE = k elseif v == "empty" then RULE_EMPTY = k
   elseif v == "user" then RULE_USER = k elseif v == "outline" then RULE_OUTLINE = k end
 end
 
@@ -313,6 +313,9 @@ hlist_out = function(st, box, left, base_v)
           else
             st:emit({ "i", idx, cur_h, base_v - h, w, h + d }); st.images = st.images + 1
           end
+        elseif sub == RULE_BOX then
+          -- A saved PDF form (e.g. a PGF shading), whose content is a PDF resource.
+          st:emit({ "u", "pdf_form" }); st:flag("pdf_form")
         elseif sub == RULE_EMPTY then
           -- \nullfont / empty rule: occupies space, draws nothing
         elseif sub == RULE_USER or sub == RULE_OUTLINE then
@@ -339,7 +342,7 @@ hlist_out = function(st, box, left, base_v)
         if sub == ws_colorstack then
           st:emit({ "c", getfield(n, "stack"), getfield(n, "cmd"), getfield(n, "data") })
         elseif sub == ws_literal then
-          st:emit({ "l", getfield(n, "mode"), getfield(n, "data") }); st:flag("literal")
+          st:emit({ "l", getfield(n, "mode"), getfield(n, "data"), cur_h, base_v }); st:flag("literal")
         elseif sub == ws_special then
           local data = getfield(n, "data")
           if drawn_special(data) then st:emit({ "l", -1, data }); st:flag("special") end
@@ -444,6 +447,8 @@ vlist_out = function(st, box, left, top)
         else
           st:emit({ "i", idx, left, cur_v, w, h + d }); st.images = st.images + 1
         end
+      elseif sub == RULE_BOX then
+        st:emit({ "u", "pdf_form" }); st:flag("pdf_form")
       elseif sub == RULE_EMPTY then
       elseif sub == RULE_USER or sub == RULE_OUTLINE then
         st:emit({ "u", "rule_subtype", sub }); st:flag("rule_subtype", sub)
@@ -506,7 +511,7 @@ vlist_out = function(st, box, left, top)
       if sub == ws_colorstack then
         st:emit({ "c", getfield(n, "stack"), getfield(n, "cmd"), getfield(n, "data") })
       elseif sub == ws_literal then
-        st:emit({ "l", getfield(n, "mode"), getfield(n, "data") }); st:flag("literal")
+        st:emit({ "l", getfield(n, "mode"), getfield(n, "data"), left, cur_v }); st:flag("literal")
       elseif sub == ws_special then
         local data = getfield(n, "data")
         if drawn_special(data) then st:emit({ "l", -1, data }); st:flag("special") end

@@ -134,10 +134,14 @@ pub(super) fn write_items(out: &mut Writer, items: &[Item]) {
                 p.str(data);
                 out.rec(0x22, &p.0);
             }
-            Item::Literal { mode, data } => {
+            Item::Literal { mode, data, origin } => {
                 let mut p = Writer(Vec::new());
                 p.i32(*mode);
                 p.str(data);
+                if let Some([x, y]) = origin {
+                    p.i32(*x);
+                    p.i32(*y);
+                }
                 out.rec(0x23, &p.0);
             }
             Item::Unsupported { kind, detail } => {
@@ -243,6 +247,11 @@ pub fn encode(dl: &DisplayList) -> Vec<u8> {
         p.u32(im.page as u32);
         p.u32(im.pages as u32);
         p.str(&im.file);
+        if let Some(bbox) = im.bbox {
+            for coord in bbox {
+                p.i32(coord);
+            }
+        }
         body.rec(0x27, &p.0);
     }
     write_items(&mut body, &dl.other);
