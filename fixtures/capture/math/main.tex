@@ -1,0 +1,44 @@
+% Display math: a display inside a paragraph makes the paragraph's unit hold rows the line
+% breaker did not make, and align/equation number their rows from the equation counter.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\begin{document}
+
+\section{A display inside a paragraph}
+A paragraph that carries a display in the middle
+\[
+  \sum_{i=1}^{n} a_i = \frac{n(n+1)}{2}
+\]
+and continues after it, so the display's row belongs to this paragraph's unit.
+
+\begin{align}
+  f(x) &= x^2 + 2x + 1 \\
+  g(x) &= \sqrt{x} \notag \\
+  h(x) &= \int_0^1 f(t)\,dt
+\end{align}
+
+\begin{equation}
+  \label{eq:euler}
+  e^{i\pi} + 1 = 0
+\end{equation}
+
+Inline math with words inside it: $x \text{ if } y$, and $\mathbf{v} \cdot \mathbf{w}$ next to
+$\mathbb{R}^n$.
+
+\[
+  \begin{split}
+    (a+b)^2 &= a^2 + 2ab + b^2 \\
+            &= (a+b)(a+b)
+  \end{split}
+\]
+
+\begin{gather}
+  a = b \\
+  c = d
+\end{gather}
+
+A paragraph after the displays, referring to equation~\ref{eq:euler}.
+\end{document}

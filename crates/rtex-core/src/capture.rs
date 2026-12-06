@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct Nfss {
     pub enc: Option<String>,
     pub family: Option<String>,
@@ -19,9 +19,11 @@ pub struct Nfss {
     pub baselineskip: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct ParaBegin {
     pub line: i64,
+    /// Defaulted because a `begin_same` paragraph omits it (see `begin_same`).
+    #[serde(default)]
     pub nest: i64,
     #[serde(default)]
     pub file: Option<String>,
@@ -39,9 +41,15 @@ pub struct ParaBegin {
     /// Unit the paragraph belongs to.
     #[serde(default)]
     pub unit: Option<i64>,
+    /// The state fields (everything but `line` and `unit`) are the previous paragraph's: the
+    /// capture leaves them out and `finalize` fills them in. A paragraph's font, colour and
+    /// `\everypar` change far less often than there are paragraphs, and the block was 22 % of the
+    /// capture JSON.
+    #[serde(default, skip_serializing)]
+    pub begin_same: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct Placement {
     pub page: i64,
     /// 1-based row index within the unit.
@@ -59,9 +67,59 @@ pub struct Placement {
     pub d: Sp,
 }
 
+/// Numbers per row in the capture's flat placement run: page, par, line, x, y, w, h, d. The row
+/// number is the position in the run, so it is not written (see `place_row` in rtex-capture.lua).
+pub const PLACEMENT_STRIDE: usize = 8;
+
+/// Read a unit's placements: the flat run of numbers the capture writes, or the array of objects
+/// an older capture wrote (`page`, `row`, …) and which `RTEX_DUMP_CAPTURE` also prints.
+fn de_placements<'de, D>(d: D) -> Result<Vec<Placement>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    let raw = Vec::<serde_json::Value>::deserialize(d)?;
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    if raw[0].is_object() {
+        return raw
+            .into_iter()
+            .map(|v| serde_json::from_value(v).map_err(D::Error::custom))
+            .collect();
+    }
+    let nums: Vec<i64> = raw
+        .into_iter()
+        .map(|v| {
+            v.as_i64()
+                .ok_or_else(|| D::Error::custom("placement value is not an integer"))
+        })
+        .collect::<Result<_, _>>()?;
+    if !nums.len().is_multiple_of(PLACEMENT_STRIDE) {
+        return Err(D::Error::custom(
+            "placement run length is not a multiple of 8",
+        ));
+    }
+    Ok(nums
+        .chunks(PLACEMENT_STRIDE)
+        .enumerate()
+        .map(|(i, n)| Placement {
+            page: n[0],
+            row: i as i64 + 1,
+            par: n[1],
+            line: n[2],
+            x: n[3],
+            y: n[4],
+            w: n[5],
+            h: n[6],
+            d: n[7],
+        })
+        .collect())
+}
+
 /// A fast-path unit as seen by the capture run: a top-level paragraph, a block environment
 /// or a heading, with the state in force when it began and where its rows were shipped.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct CapturedUnit {
     pub uid: i64,
     /// "par" | "env" | "heading"
@@ -78,7 +136,7 @@ pub struct CapturedUnit {
     pub nest: i64,
     #[serde(default)]
     pub seqs: Vec<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_placements")]
     pub placements: Vec<Placement>,
     #[serde(default)]
     pub rows: i64,
@@ -125,13 +183,19 @@ pub struct CapturedUnit {
     pub glues: BTreeMap<String, Vec<f64>>,
     #[serde(default)]
     pub parshape: Option<serde_json::Value>,
+    /// The context block (`ints` … `parshape`) is the previous unit's: the fields are absent from
+    /// the capture and `finalize` fills them in. Context repeats from unit to unit, and it was
+    /// half of the capture JSON. It is an encoding detail, so it is not part of what a
+    /// `CaptureJson` says: `finalize` resolves it and nothing serialises it.
+    #[serde(default, skip_serializing)]
+    pub ctx_same: bool,
     /// Absolute counter values at unit begin (filled by `CaptureJson::finalize`).
     #[serde(skip)]
     pub abs_counters: BTreeMap<String, i64>,
 }
 
 /// A paragraph as seen by `pre_linebreak_filter` in the instrumented run, with its context.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct CapturedParagraph {
     pub seq: i64,
     pub groupcode: String,
@@ -153,9 +217,12 @@ pub struct CapturedParagraph {
     pub everypar: String,
     #[serde(default)]
     pub flags: BTreeMap<String, i64>,
+    /// The context block is the previous paragraph's (see `CapturedUnit::ctx_same`).
+    #[serde(default, skip_serializing)]
+    pub ctx_same: bool,
     #[serde(default)]
     pub begin: Option<ParaBegin>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_placements_opt")]
     pub placements: Option<Vec<Placement>>,
 }
 
@@ -177,7 +244,7 @@ impl CapturedParagraph {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct CaptureJson {
     pub version: i64,
     pub jobname: String,
@@ -208,7 +275,16 @@ impl CaptureJson {
     }
 
     /// Reconstruct absolute counter values from the per-unit deltas (units are in document order).
+    ///
+    /// The context block (`ints`, `dims`, `glues`, `nfss`, `color`, `everypar`, `parshape`) arrives
+    /// as a delta too: the capture leaves it out of every record whose block equals the last full
+    /// one and sets `ctx_same`. Both lists are in document order, so a single pass forward fills
+    /// the missing blocks in — the resulting struct is exactly what the capture used to write in
+    /// full, which is what every reader of a `CaptureJson` sees.
     pub fn finalize(&mut self) {
+        expand_unit_ctx(&mut self.units);
+        expand_par_ctx(&mut self.paragraphs);
+        expand_begin(&mut self.paragraphs);
         let mut acc: BTreeMap<String, i64> = BTreeMap::new();
         let mut fmt: BTreeMap<String, String> = BTreeMap::new();
         let mut mac: BTreeMap<String, String> = BTreeMap::new();
@@ -241,6 +317,99 @@ impl CaptureJson {
     }
     pub fn unit(&self, uid: i64) -> Option<&CapturedUnit> {
         self.units.iter().find(|u| u.uid == uid)
+    }
+}
+
+/// The same for a paragraph's optional placements (absent means the pass recorded none).
+fn de_placements_opt<'de, D>(d: D) -> Result<Option<Vec<Placement>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = de_placements(d)?;
+    Ok(if v.is_empty() { None } else { Some(v) })
+}
+
+/// Fill in the state fields a `begin_same` paragraph left out: everything but `line` and `unit`,
+/// which every paragraph writes for itself.
+fn expand_begin(paras: &mut [CapturedParagraph]) {
+    let mut prev: Option<ParaBegin> = None;
+    for p in paras {
+        let Some(b) = p.begin.as_mut() else { continue };
+        if b.begin_same {
+            if let Some(q) = &prev {
+                b.nest = q.nest;
+                b.file = q.file.clone();
+                b.font = q.font;
+                b.nfss = q.nfss.clone();
+                b.color = q.color.clone();
+                b.mathversion = q.mathversion.clone();
+                b.nobreak = q.nobreak;
+            }
+        } else {
+            prev = Some(b.clone());
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct UnitCtx {
+    ints: BTreeMap<String, i64>,
+    dims: BTreeMap<String, i64>,
+    glues: BTreeMap<String, Vec<f64>>,
+    nfss: Nfss,
+    color: Option<String>,
+    everypar: String,
+    parshape: Option<serde_json::Value>,
+}
+
+/// Fill in the context blocks a `ctx_same` unit left out (see `CaptureJson::finalize`). A record
+/// that carries its own block keeps it: it is the one the following `ctx_same` records copy.
+fn expand_unit_ctx(units: &mut [CapturedUnit]) {
+    let mut prev = UnitCtx::default();
+    for u in units {
+        if u.ctx_same {
+            u.ints = prev.ints.clone();
+            u.dims = prev.dims.clone();
+            u.glues = prev.glues.clone();
+            u.nfss = prev.nfss.clone();
+            u.color = prev.color.clone();
+            u.everypar = prev.everypar.clone();
+            u.parshape = prev.parshape.clone();
+        } else {
+            prev = UnitCtx {
+                ints: u.ints.clone(),
+                dims: u.dims.clone(),
+                glues: u.glues.clone(),
+                nfss: u.nfss.clone(),
+                color: u.color.clone(),
+                everypar: u.everypar.clone(),
+                parshape: u.parshape.clone(),
+            };
+        }
+    }
+}
+
+/// The same for paragraphs, whose block has no font or colour of its own (`begin` carries those).
+fn expand_par_ctx(paras: &mut [CapturedParagraph]) {
+    let mut ints: BTreeMap<String, i64> = BTreeMap::new();
+    let mut dims: BTreeMap<String, i64> = BTreeMap::new();
+    let mut glues: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut everypar = String::new();
+    let mut parshape: Option<serde_json::Value> = None;
+    for p in paras {
+        if p.ctx_same {
+            p.ints = ints.clone();
+            p.dims = dims.clone();
+            p.glues = glues.clone();
+            p.everypar = everypar.clone();
+            p.parshape = parshape.clone();
+        } else {
+            ints = p.ints.clone();
+            dims = p.dims.clone();
+            glues = p.glues.clone();
+            everypar = p.everypar.clone();
+            parshape = p.parshape.clone();
+        }
     }
 }
 
@@ -431,9 +600,17 @@ pub fn collect_capture(
             );
         }
         {
+            let t0 = std::time::Instant::now();
             let mut j: CaptureJson = serde_json::from_str(&std::fs::read_to_string(&jp)?)
                 .with_context(|| format!("parsing capture json {}", jp.display()))?;
+            let bytes = std::fs::metadata(&jp).map(|m| m.len()).unwrap_or(0);
             j.finalize();
+            if std::env::var_os("RTEX_TIME_CAPTURE").is_some() {
+                eprintln!(
+                    "capture json: {bytes} bytes parsed+finalised in {:.1} ms",
+                    t0.elapsed().as_secs_f64() * 1e3
+                );
+            }
             j
         }
     } else {

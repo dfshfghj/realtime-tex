@@ -1,0 +1,34 @@
+% Unit boundaries: the places where the capture opens and closes a unit are the places a
+% capture-side reuse can go wrong. A heading whose text follows on the next line, a paragraph
+% whose last line is immediately followed by a heading, run-in headings (whose title goes into
+% the next paragraph or list), and a heading that starts in the middle of a line.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\begin{document}
+
+\section{A heading with its text on the next line}
+The paragraph starts on the line right after the heading command, with no blank line between
+them, so the heading's own paragraph and this one meet at the same place.
+
+\subsection{A paragraph followed by a heading, no blank line}
+This paragraph's last line is immediately followed by the next heading command, so the heading's
+unit can only open once these lines have been built and attributed.
+\subsubsection{Deeper still}
+Text under the deepest heading.
+
+\paragraph{A run-in title} The run-in heading puts its title into the paragraph that follows, so
+the two are one unit: the title cannot be typeset on its own, and this paragraph's lines belong
+to the heading as much as to the text.
+
+\paragraph{A run-in title before a list}
+\begin{itemize}
+\item The first item of a list a run-in heading introduced.
+\item The second item.
+\end{itemize}
+
+Two sentences on one line. \section*{A starred heading} after text on the same line, which is
+the case where two units share a line.
+
+A final paragraph, so the document ends in the middle of a unit rather than on a heading.
+\end{document}

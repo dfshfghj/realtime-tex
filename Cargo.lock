@@ -978,6 +978,7 @@ dependencies = [
  "anyhow",
  "clap",
  "env_logger",
+ "hex",
  "log",
  "regex",
  "rtex-core",
@@ -985,6 +986,7 @@ dependencies = [
  "rtex-verify",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

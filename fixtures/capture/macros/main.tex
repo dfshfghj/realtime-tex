@@ -1,0 +1,42 @@
+% Macros the body redefines and \everypar: the capture records the meaning of every macro the
+% document body (re)defines, and the \everypar in force, as part of a unit's context.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\begin{document}
+
+\newcommand{\reading}[1]{\textbf{#1}\,V}
+\def\H{3pt}
+\renewcommand{\arraystretch}{1.6}
+
+\section{Defined after the document started}
+A reading of \reading{1.5} uses a macro the body defines, and the rule below is as tall as
+\verb|\H|:
+
+\noindent\rule{\textwidth}{\H}
+
+\begin{tabular}{lr}
+\hline
+Reading & Value \\
+\hline
+one & 1.5 \\
+two & 1.6 \\
+\end{tabular}
+
+\renewcommand{\arraystretch}{1.0}
+
+\begin{tabular}{lr}
+\hline
+Reading & Value \\
+\hline
+three & 2.4 \\
+\end{tabular}
+
+\everypar={\relax}
+A paragraph after \verb|\everypar| was redefined, which the capture records as the state the
+next unit starts in.
+
+\setlength{\parindent}{2em}
+A paragraph with a wider indent, so the paragraph parameters of this unit differ from the
+previous one's.
+\end{document}

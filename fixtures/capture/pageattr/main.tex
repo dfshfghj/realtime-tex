@@ -1,0 +1,26 @@
+% Page attributes, colour and literals: a page the viewer turns is recorded as a /Rotate page
+% attribute rather than as content, and colour changes and a raw PDF literal are items the display
+% list has to carry (or record that it degraded). The attribute is set with LuaTeX's own
+% \pdfvariable pageattr, which is what pdflscape does underneath, so the fixture needs no package
+% beyond the ones every TeX Live has.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\begin{document}
+
+\section{Colour and links}
+A paragraph with \textcolor{red}{red words}, \colorbox{yellow}{a box}, and a link to
+\href{https://example.com}{an external page}, plus a \special{pdf:literal 0 g} of our own in
+the middle of the text.
+
+\clearpage
+\pdfvariable pageattr {/Rotate 90}
+A page the viewer turns, whose rotation the capture records as a page attribute.
+
+\clearpage
+\pdfvariable pageattr {}
+
+Text after the turned page, with \textcolor{blue}{blue words} to change the colour stack again.
+\end{document}

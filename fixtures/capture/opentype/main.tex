@@ -1,0 +1,27 @@
+% OpenType fonts (fontspec, the default node renderer): every glyph is shaped by luaotfload in
+% Lua rather than read from a TFM, which is the other font path the display-list walk can take.
+% The rest of fixtures/capture uses TFM fonts.
+%
+% No microtype here on purpose: with fontspec and TeX Live 2026 the two together fail with
+% "invalid font identifier when asking 'fontsize'" from the PDF backend, before any of rtex's code
+% runs. The TFM fixtures cover microtype's expansion (`ef` non-zero) instead.
+\documentclass[11pt]{article}
+\usepackage{fontspec}
+\setmainfont{TeX Gyre Pagella}
+\usepackage{amsmath}
+\begin{document}
+
+\section{Shaped text}
+A paragraph in an OpenType font, which luaotfload shapes in Lua: the glyphs come out of the font
+file with their own advances and, for kerning pairs, with offsets.
+
+A paragraph with \emph{italic}, \textbf{bold}, and \textsc{small caps} in the same face.
+
+Kerning pairs in a tight row: AV Ta Wo Ya LT P. and a second set: To Vo Wa Ye.
+
+Inline math with the same text font around it: $a^2 + b^2 = c^2$ and $\sum_{i=1}^{n} x_i$.
+
+A paragraph with \texttt{a monospaced face} and a word in 12\,pt.
+
+A closing paragraph.
+\end{document}

@@ -1,0 +1,35 @@
+% Counters and \the<counter> formats: the capture records what each unit advanced and what the
+% numbering macros expand to, as deltas against the previous unit. \appendix, \setcounter,
+% \pagenumbering and \renewcommand{\thesection} all change them mid-document.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\begin{document}
+
+\section{Numbering}
+Text under the first section.
+
+\appendix
+\section{An appendix}
+After \verb|\appendix| the section number is a letter, which changes what \verb|\thesection|
+expands to.
+
+\setcounter{section}{7}
+\section{Set by hand}
+The counter jumps to 8 for this heading.
+
+\pagenumbering{roman}
+A paragraph after the page numbering changed to roman.
+
+\renewcommand{\thesection}{\Roman{section}}
+\section{Roman sections}
+From here on the section number is set in Roman numerals.
+
+\setcounter{equation}{41}
+\begin{equation}
+  a = b
+\end{equation}
+
+\section{One more}
+Text, with a reference to section~\ref{sec:nowhere} that never resolves.
+\end{document}

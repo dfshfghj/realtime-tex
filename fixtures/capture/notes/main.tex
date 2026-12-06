@@ -1,0 +1,30 @@
+% Insert material: footnote text is typeset as a paragraph of its own and moved by \insert, so
+% the capture has to keep it out of the unit's rows while still recording the paragraph it came
+% from. A minipage has its own footnote counter; \marginpar is a second insert channel.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\begin{document}
+
+\section{Footnotes}
+A sentence with one footnote\footnote{The first note.} and a second one in the same
+paragraph\footnote{The second note, long enough to wrap onto a second line once it is set at the
+bottom of the page in the smaller footnote size.}.
+
+\begin{itemize}
+\item An item with a note of its own\footnote{A note from inside a list item.}
+\item A plain item.
+\end{itemize}
+
+A note inside a minipage belongs to the minipage's own counter:
+\begin{minipage}{0.8\textwidth}
+Text in a minipage\footnote{A minipage note, numbered by mpfootnote.} and a second
+sentence.
+\end{minipage}
+
+A marginal note\marginpar{A note in the margin.} next to this paragraph, which sits close
+enough to the edge for the note to have somewhere to go.
+
+Two notes in one sentence\footnote{Third note.}\footnote{Fourth note.} and a final paragraph
+after them.
+\end{document}

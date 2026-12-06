@@ -1,0 +1,81 @@
+% Ordinary paragraphs, the case a reuse is meant for: a body of units that are independent of one
+% another, of varying length, some with inline markup, some a single line. This is the document to
+% copy and edit one paragraph of when testing reuse by hand.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\begin{document}
+
+\section{A body of ordinary paragraphs}
+
+A one-line paragraph that is short.
+
+A paragraph of about three lines, which is the length most of the body has: it says something
+about the page builder, the line breaker and the glue between them, and then it stops without
+reaching a fourth line at the measure this class uses.
+
+Another paragraph, this one with \emph{emphasis in the middle} and a word in \textsc{small caps},
+so the line boxes are not a plain run of one font.
+
+A paragraph with inline math, $a^2 + b^2 = c^2$, which the capture has to record as math rather
+than as text.
+
+Short again.
+
+A paragraph with a \textbf{bold phrase} and a \texttt{typewriter word}, and enough words after
+them to wrap.
+
+A paragraph that is only one line but quite long, and still fits.
+
+Two sentences. A second sentence follows the first one, and the paragraph ends here.
+
+A paragraph with a hyphenated compound like well-known and a dash---like this one---in the
+middle, which makes the line breaker work harder than plain words do.
+
+A paragraph with a very long word antidisestablishmentarianism in it, which has to be hyphenated
+to fit the measure.
+
+A paragraph with punctuation: (parentheses), [brackets], ``quotes'', and 1,234.56 numbers.
+
+A paragraph that mentions \emph{several} \textbf{different} \texttt{fonts} in one line.
+
+A paragraph with a nested group {\em inside it} so the state at its start is not the state it
+ends in.
+
+A last short paragraph of the first section.
+
+\section{A second section}
+
+Text under the second section, which changes the section counter and therefore the context of
+every unit after it.
+
+A paragraph of four lines or so, long enough that the page builder has to think about where the
+next one goes: the words here are ordinary ones, and the point is only that there are enough of
+them to fill the measure more than once.
+
+Another one, similar in length, so the page fills up and a page break has to happen somewhere in
+the middle of this section rather than at its end.
+
+A short one.
+
+A paragraph with a display in it,
+\[
+  \int_0^1 x^2\,dx = \tfrac{1}{3},
+\]
+which is a unit whose rows the line breaker did not make.
+
+A paragraph after the display.
+
+\section{A third section}
+
+Enough text to reach a third page: the paragraphs of this section are ordinary ones again, and
+their only purpose is to give the page builder more than one page to break, so that an inserted
+paragraph at the top of the body moves units across a page boundary.
+
+A second paragraph of the third section, of about the same length as the one before it.
+
+A third one, shorter.
+
+A fourth paragraph, which ends the document in the middle of a unit rather than at a heading.
+\end{document}

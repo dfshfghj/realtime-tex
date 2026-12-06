@@ -1,0 +1,45 @@
+% Nesting: block environments inside paragraphs, paragraphs inside boxes. The capture decides
+% unit boundaries from the nesting level, so a minipage's paragraphs are not units of their own.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\begin{document}
+
+\section{Nesting}
+\begin{itemize}
+\item Level one.
+  \begin{enumerate}
+  \item Level two.
+    \begin{itemize}
+    \item Level three, deep enough that the indentation is measured in ems.
+    \end{itemize}
+  \end{enumerate}
+\item Back to level one.
+\end{itemize}
+
+\begin{minipage}{0.9\textwidth}
+A minipage holds paragraphs of its own. This is the first of them.
+
+This is the second paragraph of the same minipage, which the capture sees as a nested paragraph
+rather than as a unit.
+\end{minipage}
+
+A \parbox{5cm}{parbox with a paragraph inside it that wraps onto several lines} in the middle of
+a sentence, followed by more of the same sentence.
+
+\begin{quote}
+A quotation, which is a block environment.
+
+With a second paragraph in it.
+\end{quote}
+
+\begin{center}
+A centred block that contains a table:
+\begin{tabular}{ll}
+a & b \\
+c & d \\
+\end{tabular}
+\end{center}
+
+A final paragraph.
+\end{document}

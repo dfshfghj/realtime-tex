@@ -1,0 +1,38 @@
+% Adjacent units whose state differs: the capture's context delta only applies when a unit's
+% block equals the previous unit's, so every pair here must break it. Before this fixture no
+% document changed the font size, family, shape or colour from one paragraph to the next, which
+% left the "a field really changed" path of the delta untested.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{xcolor}
+\begin{document}
+
+A paragraph in the document's normal size and colour.
+
+{\small A paragraph in small.}
+
+{\footnotesize A paragraph in footnotesize.}
+
+{\large A paragraph in large.}
+
+{\bfseries A paragraph in bold.}
+
+{\itshape A paragraph in italic.}
+
+{\scshape A paragraph in small caps.}
+
+{\ttfamily A paragraph in typewriter.}
+
+{\color{red}A paragraph in red.}
+
+{\color{blue}A paragraph in blue.}
+
+{\color{red}A paragraph in red again, right after blue.}
+
+A paragraph back in the normal size, shape and colour.
+
+{\small A short one in small.}
+
+And a last paragraph in normal size.
+\end{document}

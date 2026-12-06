@@ -1,0 +1,33 @@
+% The book class: \chapter sets two paragraphs of its own (number and title), \part and
+% \frontmatter/\mainmatter change the numbering, and the table of contents is written and read
+% back across the passes of a run.
+\documentclass[11pt]{book}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\begin{document}
+
+\frontmatter
+\tableofcontents
+\chapter{Preface}
+A paragraph in the preface, in roman page numbers.
+
+\mainmatter
+\chapter{The first chapter}
+\section{One}
+Text under the first section of the first chapter, long enough to wrap onto a second line.
+
+\section{Two}
+Text under the second section.
+
+\part{A second part}
+\chapter{The second chapter}
+Text in the second chapter, after a part heading.
+
+\chapter{The third chapter}
+\begin{itemize}
+\item A list in the third chapter.
+\item A second item.
+\end{itemize}
+
+A closing paragraph.
+\end{document}

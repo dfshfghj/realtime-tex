@@ -103,7 +103,7 @@ local RUN_CHUNK = 256  -- glyphs per pack call (bounds the format string and the
 local unpack = table.unpack
 function State:bin_flush_run()
   local run = self.run
-  if run then
+  if run and self.rn > 0 then
     local k = self.rn
     local n = k // 4
     self.glyphs = self.glyphs + n
@@ -121,8 +121,15 @@ function State:bin_flush_run()
       end
       body = concat(parts, "", 1, np)
     end
-    self.buf[#self.buf + 1] = pack("<Bs4", 0x20, head .. body)
-    self.run = nil
+    -- Three pieces rather than one `pack("<Bs4", 0x20, head .. body)`: that concatenation copied the
+    -- whole run again, and a page has ~100 runs. The record is tag, u32 payload length, then the
+    -- payload (head then body), exactly as before; `buf` is concatenated once at the end anyway.
+    local buf = self.buf
+    buf[#buf + 1] = pack("<BI4", 0x20, #head + #body)
+    buf[#buf + 1] = head
+    buf[#buf + 1] = body
+    -- The table is kept and refilled from index 1: a page allocated one per run, ~100 tables and
+    -- their growth reallocations, which was most of what a page walk allocated.
     self.rn = 0
   end
 end
@@ -138,7 +145,7 @@ function State:emit(item)
       local f, y, ef = item[2], item[6], item[8] or 0
       if not self.run or f ~= self.run_font or y ~= self.run_y or ef ~= self.run_ef then
         self:bin_flush_run()
-        self.run, self.rn, self.run_font, self.run_y, self.run_ef = {}, 0, f, y, ef
+        self.run, self.rn, self.run_font, self.run_y, self.run_ef = self.run or {}, 0, f, y, ef
       end
       local n = self.rn
       local run = self.run
@@ -279,6 +286,7 @@ end
 
 -- Internals exposed for profiling (rtex-serve.lua `profile` op).
 M._hlist_out = function(st, box, left, base_v) return hlist_out(st, box, left, base_v) end
+M._vlist_out = function(st, box, left, base_v) return vlist_out(st, box, left, base_v) end
 M._new_state_bin = function() return new_state_bin({ lines_at_top = true }) end
 
 -- Paragraph box (a \vbox whose top-level hlists are the lines). Origin: top-left of the box.

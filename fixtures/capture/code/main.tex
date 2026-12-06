@@ -1,0 +1,29 @@
+% Blocks with no paragraphs in them: verbatim and listings change catcodes and contribute rows
+% the line breaker never sees, and a paragraph follows them.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{listings}
+\lstset{basicstyle=\ttfamily\small}
+\begin{document}
+
+\section{Verbatim}
+Inline \verb|\verb| and \verb+%+ signs in a sentence.
+
+\begin{verbatim}
+A verbatim block keeps  everything, including % and \ and $.
+\begin{notacommand}
+\end{verbatim}
+
+\begin{lstlisting}[language=C]
+int main(void) { return 0; }
+\end{lstlisting}
+
+A paragraph after the listings, so a unit follows a block that has no paragraphs at all.
+
+\begin{verbatim*}
+  starred verbatim, where spaces show
+\end{verbatim*}
+
+And a last paragraph.
+\end{document}

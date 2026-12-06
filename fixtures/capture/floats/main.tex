@@ -1,0 +1,54 @@
+% Float units and float placement: a float is an environment unit whose rows the page builder
+% moves, so its placements are the ones a reuse must not freeze in place.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{caption}
+\begin{document}
+
+\section{Floats that stay}
+Text before the first float, long enough that the float has something to sit next to.
+
+\begin{figure}[h]
+\centering
+\rule{4cm}{2cm}
+\caption{A rule standing in for a picture, placed here.}
+\end{figure}
+
+Text between the two floats.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lrr}
+\toprule
+Item & Count & Share \\
+\midrule
+Alpha & 12 & 0.4 \\
+Beta & 18 & 0.6 \\
+\bottomrule
+\end{tabular}
+\caption{A table float with a caption of its own.}
+\end{table}
+
+\section{Floats that move}
+A page float, which the page builder may push to a float page at the end of the document.
+
+\begin{figure}[p]
+\centering
+\rule{6cm}{9cm}
+\caption{A tall rule that only fits on a float page.}
+\end{figure}
+
+Text after the tall float, long enough to fill part of the page and let the float move away
+from where it was written.
+
+\begin{figure}[t]
+\centering
+\rule{3cm}{1cm}
+\caption{A top float on the page it reaches.}
+\end{figure}
+
+\clearpage
+A last paragraph, after a forced page break.
+\end{document}

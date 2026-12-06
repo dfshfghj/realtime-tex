@@ -1,0 +1,24 @@
+% No top-level paragraph at all: every unit is a block environment. The capture must not invent a
+% paragraph unit for the glue between them, and a document like this has no fast-path paragraph to
+% edit.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\begin{document}
+\begin{itemize}
+\item First block, first item.
+\item First block, second item.
+\end{itemize}
+
+\begin{center}
+A centred block with no paragraph around it.
+\end{center}
+
+\begin{quote}
+A quotation.
+\end{quote}
+
+\begin{verbatim}
+verbatim, also a block
+\end{verbatim}
+\end{document}

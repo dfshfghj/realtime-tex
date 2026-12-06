@@ -1,0 +1,17 @@
+% Units from other files: every unit records the file and line range it came from, so an edit in
+% one chapter has to map back to that chapter's units and not the main file's.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\begin{document}
+
+\section{Overview}
+This document is split over several files: the body \verb|\input|s two chapters, and every unit
+the capture records has to say which file it came from.
+
+\input{one}
+
+\input{two}
+
+A closing paragraph in the main file, after both chapters.
+\end{document}

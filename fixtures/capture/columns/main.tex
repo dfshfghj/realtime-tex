@@ -1,0 +1,42 @@
+% A two-column page: the output routine builds the two column boxes itself, so boxes are created
+% while the output routine runs and must not be taken for rows of the unit that is open. A
+% starred float spans both columns, a plain one sits in one.
+\documentclass[11pt,twocolumn]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\begin{document}
+
+\section{A two-column page}
+Text in the first column of a two-column page, with a footnote\footnote{A note in two-column
+mode, where the output routine assembles the columns.} that the output routine has to place.
+
+\begin{figure*}[t]
+\centering
+\rule{\textwidth}{1cm}
+\caption{A float that spans both columns.}
+\end{figure*}
+
+More text, long enough to reach the second column and then the next page.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lr}
+\toprule
+a & 1 \\
+b & 2 \\
+\bottomrule
+\end{tabular}
+\caption{A column-wide float.}
+\end{table}
+
+Text after the column float, and a second paragraph so the column breaks land in the middle of
+the document rather than at a block boundary.
+
+\begin{itemize}
+\item A list in two-column mode.
+\item With two items.
+\end{itemize}
+
+A closing paragraph.
+\end{document}

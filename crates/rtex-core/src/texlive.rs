@@ -18,6 +18,10 @@ pub struct TexLive {
     pub main_dir: Option<String>,
     /// Optional source ownership attribute, passed to the live and capture processes.
     pub math_owner_attribute: Option<u16>,
+    /// Directory holding what the previous capture pass recorded, which a pass may reuse
+    /// (`$RTEX_CAPTURE_REUSE_DIR`). `None` records everything from scratch, which is what a
+    /// first pass and every check that compares passes must use.
+    pub capture_reuse: Option<PathBuf>,
 }
 
 /// TeX run first on every LuaLaTeX command line rtex builds: puts the main file's folder and
@@ -96,6 +100,7 @@ impl TexLive {
             project_dir: None,
             main_dir: None,
             math_owner_attribute: None,
+            capture_reuse: None,
         })
     }
 
@@ -126,6 +131,12 @@ impl TexLive {
         c.env_remove("RTEX_MATH_OWNER_ATTRIBUTE");
         if let Some(n) = self.math_owner_attribute {
             c.env("RTEX_MATH_OWNER_ATTRIBUTE", n.to_string());
+        }
+        // nor into reusing a cache it did not ask for: a pass reuses only what its caller
+        // handed it, and a pass that must record everything gets nothing
+        c.env_remove("RTEX_CAPTURE_REUSE_DIR");
+        if let Some(d) = &self.capture_reuse {
+            c.env("RTEX_CAPTURE_REUSE_DIR", tex(d));
         }
         if let Some(d) = &self.bin_dir {
             crate::paths::prepend_bin_dir(&mut c, d);
