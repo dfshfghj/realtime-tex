@@ -264,6 +264,7 @@ fn make_event(e: Event) -> RtexEvent {
         Event::EngineState { .. } => (4, vec![]),
         Event::BackgroundScheduled { .. } => (5, vec![]),
         Event::PdfExported { .. } => (6, vec![]),
+        Event::ReflowPlaced { .. } => (7, vec![]),
     };
     // JSON without the display-list payloads (replaced by their byte sizes)
     let mut v = serde_json::to_value(&e).unwrap();
@@ -286,7 +287,8 @@ fn make_event(e: Event) -> RtexEvent {
     }
 }
 
-/// 1 ParagraphUpdate, 2 LayoutUpdate, 3 Diagnostics, 4 EngineState, 5 BackgroundScheduled, 6 PdfExported
+/// 1 ParagraphUpdate, 2 LayoutUpdate, 3 Diagnostics, 4 EngineState, 5 BackgroundScheduled,
+/// 6 PdfExported, 7 ReflowPlaced
 #[no_mangle]
 pub unsafe extern "C" fn rtex_event_kind(e: *const RtexEvent) -> u32 {
     e.as_ref().map(|e| e.kind).unwrap_or(0)

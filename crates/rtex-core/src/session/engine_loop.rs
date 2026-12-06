@@ -8,7 +8,7 @@ use super::events::*;
 use super::first_line_of;
 use super::state::*;
 use crate::engine::{FastServer, Response};
-use anyhow::anyhow;
+use anyhow::{anyhow, bail};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -72,6 +72,9 @@ impl EngineLoop {
                 }
                 return;
             }
+            if self.run_reflow_jobs() {
+                continue;
+            }
             let wanted_gen = self.s.engine_generation.load(Ordering::SeqCst);
             if self.collect_inflight(wanted_gen) {
                 continue;
@@ -90,7 +93,53 @@ impl EngineLoop {
         }
     }
 
-    /// Step 1: A compile is in flight (sent by us or directly by the host): read its result. True
+    /// Reflows the host asked for (`Session::reflow`). Runs against the server this thread owns;
+    /// answers every job, with an error when there is no server to ask.
+    pub(super) fn run_reflow_jobs(&mut self) -> bool {
+        let job = {
+            let mut q = self.s.reflow_jobs.lock();
+            if q.is_empty() {
+                return false;
+            }
+            q.remove(0)
+        };
+        let keys: Vec<i64> = job.units.iter().map(|(_, uid)| *uid).collect();
+        let answer = match self.server.as_mut() {
+            Some(srv) => srv.reflow(&keys, job.vsize).and_then(|rr| {
+                if !rr.ok() {
+                    bail!("reflow: {}", rr.message.unwrap_or_else(|| rr.status.clone()));
+                }
+                Ok(rr)
+            }).map(|rr| {
+                let mut units = Vec::with_capacity(job.units.len());
+                for (i, (id, _)) in job.units.iter().enumerate() {
+                    let rows = rr
+                        .placements
+                        .get(i)
+                        .map(|rs| {
+                            rs.iter()
+                                .map(|r| ReflowRow { page: r.page, row: r.row, x: r.x, baseline: r.baseline })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    units.push((*id, rows));
+                }
+                ReflowOutcome { pages: rr.pages, rows: rr.rows, ms: rr.ms, units }
+            }),
+            None => Err(anyhow!("reflow: no engine is running")),
+        };
+        if job.install {
+            if let Ok(outcome) = &answer {
+                install_reflow(self.s.clone(), outcome);
+            }
+        }
+        if let Some(tx) = job.reply {
+            tx.send(answer).ok();
+        }
+        true
+    }
+
+/// Step 1: A compile is in flight (sent by us or directly by the host): read its result. True
     /// when there was one (the iteration is settled).
     pub(super) fn collect_inflight(&mut self, wanted_gen: u64) -> bool {
         let s = self.s.clone();
@@ -390,4 +439,48 @@ impl EngineLoop {
             }
         }
     }
+}
+
+    /// Install a reflow's pagination: every unit it placed now sits where the reflow put it, and the host
+/// is told so it can redraw. The pass that runs afterwards supersedes all of it.
+fn install_reflow(s: std::sync::Arc<Shared>, outcome: &ReflowOutcome) {
+    use crate::layout::Fragment;
+    let mut placements = Vec::new();
+    {
+        let mut layout = s.layout.lock();
+        for (id, rows) in &outcome.units {
+            if rows.is_empty() {
+                continue;
+            }
+            let kind = layout.unit(*id).map(|u| u.kind().to_string()).unwrap_or_else(|| "par".to_string());
+            let tuples: Vec<(i64, i64, i64, i64)> =
+                rows.iter().map(|r| (r.page, r.row, r.x, r.baseline)).collect();
+            let frags: Vec<Fragment> = layout.install_reflow(*id, &tuples);
+            if !frags.is_empty() {
+                placements.push(ParagraphPlacement {
+                    par_id: *id,
+                    fragments: frags,
+                    lines: rows.len() as i64,
+                    kind,
+                });
+            }
+        }
+    }
+    let versions = {
+        let layout = s.layout.lock();
+        Versions {
+            source_revision: s.source_revision.load(Ordering::SeqCst),
+            context_revision: layout.context_revision,
+            engine_generation: s.engine_generation.load(Ordering::SeqCst),
+            layout_version: layout.layout_version,
+        }
+    };
+    s.events
+        .send(Event::ReflowPlaced {
+            versions,
+            placements,
+            pages_total: outcome.pages,
+            wall_ms: outcome.ms as u64,
+        })
+        .ok();
 }

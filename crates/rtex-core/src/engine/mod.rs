@@ -12,7 +12,7 @@ mod protocol;
 mod tests;
 mod tex_log;
 
-pub use protocol::{CompileResult, EngineError, Response, RoundTrip};
+pub use protocol::{CompileResult, EngineError, ReflowPlacement, ReflowResult, Response, RoundTrip};
 
 use crate::texlive::TexLive;
 use crate::transport::{Frame, Frames, Transport};
@@ -374,6 +374,23 @@ impl FastServer {
         let frame = Self::encode_compile(req, ctx, source, pics);
         self.stdin.write_all(&frame)?;
         Ok(())
+    }
+
+    /// Reflow the units named by `keys`: put their cached boxes back into the vertical list, let the
+    /// document's own output routine decide the pages again, and answer with where every unit's rows
+    /// landed. Blocking; the engine must have compiled those units with box caching on.
+    pub fn reflow(&mut self, keys: &[i64], vsize: Option<i64>) -> Result<ReflowResult> {
+        let id = self.next_req_id();
+        let mut req = serde_json::json!({"op": "reflow", "id": id, "keys": keys});
+        if let Some(v) = vsize {
+            req["vsize"] = serde_json::json!(v);
+        }
+        self.send(&req)?;
+        self.wait_readable(self.timeout)?;
+        match self.recv_timed()? {
+            Response::Reflow(r) => Ok(*r),
+            other => bail!("reflow: {other:?}"),
+        }
     }
 
     /// Compile one paragraph; blocking. Returns the result and host-side timing.

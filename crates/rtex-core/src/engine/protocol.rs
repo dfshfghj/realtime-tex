@@ -63,6 +63,47 @@ pub struct CompileResult {
     pub host_us: [u64; 4],
 }
 
+/// Where one of a unit's rows landed in a reflow (page coordinates, sp).
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReflowPlacement {
+    pub page: i64,
+    pub row: i64,
+    pub baseline: i64,
+    #[serde(default)]
+    pub x: i64,
+    #[serde(default)]
+    pub width: i64,
+    #[serde(default)]
+    pub height: i64,
+    #[serde(default)]
+    pub depth: i64,
+}
+
+/// What a reflow answers: where every unit's rows landed, and how long it took.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReflowResult {
+    pub req: i64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub pages: i64,
+    #[serde(default)]
+    pub rows: i64,
+    #[serde(default)]
+    pub ms: f64,
+    /// One list of rows per requested unit, in the order of the request's `keys`.
+    #[serde(default)]
+    pub placements: Vec<Vec<ReflowPlacement>>,
+}
+
+impl ReflowResult {
+    pub fn ok(&self) -> bool {
+        self.status == "ok"
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "op")]
 pub enum Response {
@@ -90,6 +131,8 @@ pub enum Response {
         #[serde(default)]
         after: String,
     },
+    #[serde(rename = "reflow_result")]
+    Reflow(Box<ReflowResult>),
     #[serde(rename = "pong")]
     Pong,
     #[serde(rename = "stats")]

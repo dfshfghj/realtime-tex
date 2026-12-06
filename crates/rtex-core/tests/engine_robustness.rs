@@ -425,3 +425,47 @@ fn server_exits_when_the_host_dies_during_the_preamble() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The reflow: compile two units, then ask the engine to put both boxes back into the vertical list
+/// and report where their rows landed. It must answer with placements for both units, in order.
+#[test]
+fn reflow_reports_placements_for_cached_units() {
+    let main = r"\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\begin{document}
+The first paragraph of the reflow test, long enough to be one line of text.
+
+The second paragraph of the reflow test, also one line of text.
+\end{document}
+";
+    let Some((tl, root, project)) = setup_document("reflow", main) else {
+        return;
+    };
+    let cap = run_capture(&tl, &project, "main.tex", &root.join("cap"), true).unwrap();
+    let units = paragraph_units(&cap, &project);
+    let (seq_a, ctx_a) = units[0].clone();
+    let (seq_b, ctx_b) = units[1].clone();
+    let mut s = FastServer::spawn(&tl, &project, &root.join("serve"), &preamble(&project), 1, None)
+        .unwrap();
+    for (seq, ctx, text) in [
+        (seq_a, &ctx_a, "The first paragraph of the reflow test, long enough to be one line of text."),
+        (seq_b, &ctx_b, "The second paragraph of the reflow test, also one line of text."),
+    ] {
+        s.set_context(seq, ctx).unwrap();
+        let (r, _) = s.compile(seq, text).unwrap();
+        assert_eq!(r.status, "ok", "{:?}", r.errors);
+    }
+    let rr = s.reflow(&[seq_a, seq_b], None).unwrap();
+    assert!(rr.ok(), "reflow status {} {:?}", rr.status, rr.message);
+    assert_eq!(rr.placements.len(), 2, "{:?}", rr.placements);
+    for rows in &rr.placements {
+        assert_eq!(rows.len(), 1, "each unit has one line: {rows:?}");
+        assert_eq!(rows[0].page, 1);
+        assert_eq!(rows[0].row, 1);
+        assert!(rows[0].baseline > 0);
+    }
+    let a = &rr.placements[0][0];
+    let b = &rr.placements[1][0];
+    assert!(b.baseline > a.baseline, "{} vs {}", b.baseline, a.baseline);
+}

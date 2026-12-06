@@ -289,6 +289,13 @@ fn place_and_send(
             .unwrap_or(expected);
         prev != cr.counters
     };
+    // A live result that moves rows leaves the pagination stale: ask for a reflow, which recomputes
+    // it in milliseconds, instead of waiting for the pass. The condition is deliberately loose —
+    // counters and numbering may keep their old values, because the pass that follows supersedes
+    // every placement the reflow installed.
+    if stale {
+        request_reflow(s);
+    }
     if stale || counters_changed || !reasons.is_empty() {
         s.bg_signal.0.send(BgCmd::Pass).ok();
     }
@@ -315,6 +322,30 @@ fn place_and_send(
         })
         .ok();
     note_fast_budget(s, &req, total_us);
+}
+
+/// Ask the engine thread for a reflow of every unit it has compiled. Fire and forget: the answer is
+/// installed into the layout and sent to the host as a `LayoutUpdate` (see `install_reflow`).
+fn request_reflow(s: &Shared) {
+    let units: Vec<(crate::document::ParaId, i64)> = {
+        // layout before live: the same order `place_rows` takes them in
+        let layout = s.layout.lock();
+        let live = s.live.lock();
+        live.ids()
+            .into_iter()
+            .filter_map(|id| layout.unit(id).map(|u| (id, u.uid)))
+            .collect()
+    };
+    if units.is_empty() {
+        return;
+    }
+    s.reflow_jobs.lock().push(ReflowJob {
+        units,
+        vsize: None,
+        install: true,
+        reply: None,
+    });
+    s.pending_signal.0.send(()).ok();
 }
 
 /// The server answered with a Lua error of its own: the unit waits for the pass.

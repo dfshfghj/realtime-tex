@@ -85,6 +85,38 @@ pub(super) struct EngineLink {
     pub(super) probe_us: u64,
 }
 
+/// A reflow the engine thread has to run: the units (by their layout uid, in document order) and
+/// where to send the answer.
+pub(super) struct ReflowJob {
+    pub units: Vec<(ParaId, i64)>,
+    /// Install the result into the layout and tell the host (the engine's own use), instead of just
+    /// answering a caller.
+    pub install: bool,
+    /// The page height to reflow into (the layout's first page, sp): inside the engine `\vsize` is
+    /// still `\maxdimen`, so the host has to say how tall a page is.
+    pub vsize: Option<i64>,
+    pub reply: Option<std::sync::mpsc::Sender<anyhow::Result<ReflowOutcome>>>,
+}
+
+/// Where one of a unit's rows landed, in page coordinates.
+#[derive(Debug, Clone, Copy)]
+pub struct ReflowRow {
+    pub page: i64,
+    pub row: i64,
+    pub x: i64,
+    pub baseline: i64,
+}
+
+/// The answer of one reflow: how many pages it produced, how long it took, and where each unit's
+/// rows landed (in the order of the units asked for).
+#[derive(Debug, Clone, Default)]
+pub struct ReflowOutcome {
+    pub pages: i64,
+    pub rows: i64,
+    pub ms: f64,
+    pub units: Vec<(ParaId, Vec<ReflowRow>)>,
+}
+
 pub(super) struct Shared {
     pub(super) link: Mutex<EngineLink>,
     pub(super) files: Mutex<BTreeMap<String, FileBuf>>,
@@ -99,6 +131,9 @@ pub(super) struct Shared {
     /// Queued requests, latest per unit, served smallest id first (a split's halves in
     /// document order: the second chains its placement onto the first).
     pub(super) pending: Mutex<BTreeMap<ParaId, FastRequest>>,
+    /// Reflows the host asked for: the engine thread runs them against its own server and answers
+    /// on the job's channel (see `Session::reflow`).
+    pub(super) reflow_jobs: Mutex<Vec<ReflowJob>>,
     pub(super) pending_signal: (Sender<()>, Receiver<()>),
     pub(super) bg_signal: (Sender<BgCmd>, Receiver<BgCmd>),
     pub(super) shutdown: AtomicBool,

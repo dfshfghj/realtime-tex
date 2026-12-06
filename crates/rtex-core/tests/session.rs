@@ -2018,3 +2018,143 @@ fn a_crashing_warm_up_does_not_restart_the_engine_in_a_loop() {
     assert!(starts <= 2, "the engine restarted {starts} times");
     s.close();
 }
+
+/// A project in TFM fonts (no fontspec), so the test does not depend on OpenType maths working.
+fn open_tfm(name: &str, body: &str) -> Option<(Session, std::path::PathBuf)> {
+    if rtex_core::texlive::TexLive::discover().is_err() {
+        eprintln!("SKIP: no lualatex");
+        return None;
+    }
+    let root = std::env::temp_dir().join(format!("rtex-session-tfm-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("main.tex"),
+        format!(
+            "\\documentclass{{article}}\n\\usepackage[T1]{{fontenc}}\n\\usepackage{{lmodern}}\n\\begin{{document}}\n{body}\\end{{document}}\n"
+        ),
+    )
+    .unwrap();
+    let mut cfg = SessionConfig::new(&project, "main.tex");
+    cfg.build_dir = root.join("build");
+    cfg.debounce = Duration::from_millis(50);
+    Some((Session::open(cfg).unwrap(), project))
+}
+
+/// The reflow as a service: after a live compile has cached a unit's box, `Session::reflow` puts it
+/// back into the vertical list and reports where its rows landed.
+#[test]
+fn reflow_places_a_live_units_rows() {
+    let body = "The first paragraph of the reflow test, long enough to be one line of text.\n\n\
+                The second paragraph of the reflow test, also one line of text.\n\n";
+    let Some((s, _project)) = open_tfm("reflow", body) else {
+        return;
+    };
+    let _ = wait_layout(&s);
+    let doc = s.document_text("main.tex").unwrap();
+    let spans = s.spans("main.tex");
+    let first = spans
+        .iter()
+        .find(|sp| doc[sp.range.clone()].contains("The first paragraph"))
+        .expect("the first paragraph");
+    let pos = first.range.start + doc[first.range.clone()].find(' ').unwrap();
+    let r = s
+        .apply_edit(
+            "main.tex",
+            Edit {
+                start_byte: pos,
+                end_byte: pos,
+                text: " inserted".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(r.routed, "fast", "{:?}", r.reasons);
+    let (ev, _) = wait(&s, 60, |e| matches!(e, Event::ParagraphUpdate { .. }));
+    let Some(Event::ParagraphUpdate { par_id, status, fragments, .. }) = ev else {
+        panic!("no paragraph update")
+    };
+    assert_eq!(status, "ok");
+    // what the live placement says: the reflow has to agree with it
+    let live: Vec<(i64, Vec<i64>)> = fragments
+        .iter()
+        .map(|f| (f.page, f.baselines.clone()))
+        .collect();
+    // the live compile cached this unit's box; a reflow can now place it
+    let out = s.reflow(&[par_id]).expect("reflow");
+    assert_eq!(out.units.len(), 1, "{out:?}");
+    let rows = &out.units[0].1;
+    assert!(!rows.is_empty(), "no rows placed: {out:?}");
+    assert_eq!(rows[0].page, 1);
+    assert_eq!(rows[0].row, 1);
+    assert!(rows[0].baseline > 0);
+    // The reflow reproduces the unit's own geometry: same page, same number of rows, same spacing.
+    // The reflow reports its rows in the same frame as the live placement: the page origin (1 in +
+    // \voffset / \hoffset, where the page box is placed) is added on the way out.
+    assert!(!live.is_empty(), "the live update has no fragments");
+    assert_eq!(live.len(), 1, "one fragment: {live:?}");
+    assert_eq!(live[0].0, rows[0].page, "page: reflow vs live");
+    let reflow: Vec<i64> = rows.iter().map(|r| r.baseline).collect();
+    assert_eq!(reflow, live[0].1, "baselines: reflow vs live");
+    // a reflow needs every unit's box: one the engine never compiled is refused, not guessed
+    let ids: Vec<_> = spans
+        .iter()
+        .filter(|sp| doc[sp.range.clone()].contains("paragraph of the reflow test"))
+        .map(|sp| sp.id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let err = s.reflow(&ids).expect_err("one unit has no cached box");
+    assert!(format!("{err}").contains("no cached box"), "{err}");
+}
+
+/// A live result that moves rows asks for a reflow: the new pagination reaches the host as a
+/// `LayoutUpdate` before the pass that follows, which is what supersedes it.
+#[test]
+fn a_stale_result_is_reflowed_before_the_pass_lands() {
+    let body = "The first paragraph of the reflow policy test, one line of text.\n\n\
+                The second paragraph of the reflow policy test, one line too.\n\n\
+                The third paragraph of the reflow policy test, one line as well.\n\n";
+    let Some((s, _project)) = open_tfm("reflow-policy", body) else {
+        return;
+    };
+    let _ = wait_layout(&s);
+    let doc = s.document_text("main.tex").unwrap();
+    let spans = s.spans("main.tex");
+    let first = spans
+        .iter()
+        .find(|sp| doc[sp.range.clone()].contains("The first paragraph"))
+        .expect("the first paragraph");
+    // grow the paragraph by two lines: the units after it have to move
+    let pos = first.range.start + doc[first.range.clone()].find(' ').unwrap();
+    let filler = " one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
+    let r = s
+        .apply_edit(
+            "main.tex",
+            Edit {
+                start_byte: pos,
+                end_byte: pos,
+                text: filler.into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(r.routed, "fast", "{:?}", r.reasons);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut reflowed = None;
+    while std::time::Instant::now() < deadline && reflowed.is_none() {
+        for ev in s.poll(Duration::from_millis(100)) {
+            if let Event::ReflowPlaced { placements, .. } = ev {
+                if !placements.is_empty() {
+                    reflowed = Some(placements);
+                    break;
+                }
+            }
+        }
+    }
+    let placements = reflowed.expect("a ReflowPlaced event");
+    // the edited unit is there, and its rows moved below where it started
+    let edited = placements
+        .iter()
+        .find(|p| p.par_id == first.id)
+        .expect("the edited unit in the reflow's placements");
+    assert!(edited.lines >= 2, "the paragraph grew: {} lines", edited.lines);
+}

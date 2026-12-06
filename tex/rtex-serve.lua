@@ -10,6 +10,9 @@ local dl = dofile(kpse.find_file("rtex-dl.lua", "lua") or "rtex-dl.lua")
 local dlbin = dofile(kpse.find_file("rtex-dl-bin.lua", "lua") or "rtex-dl-bin.lua")
 local P = dofile(kpse.find_file("rtex-pic.lua", "lua") or "rtex-pic.lua")
 local counters = dofile(kpse.find_file("rtex-counters.lua", "lua") or "rtex-counters.lua")
+-- the reflow: put cached unit boxes back into the vertical list and let the page builder decide the
+-- pages again (see tex/rtex-reflow.lua)
+local reflow = dofile(kpse.find_file("rtex-reflow.lua", "lua") or "rtex-reflow.lua")
 local gettime = os.gettimeofday
 local pack, format, floor = string.pack, string.format, math.floor
 local find, match, sub = string.find, string.match, string.sub
@@ -399,6 +402,20 @@ finish_body = function(cur)
   end
   if trace_file then trace("finish: fingerprint done") end
   local box = tex.box[S.boxnum]
+  -- keep the unit's box for a later reflow: its lines, stamped, plus the vertical parameters it
+  -- was typeset with (a reflow replays those instead of freezing any spacing)
+  if box and S.boxes then
+    -- `tex.skip.<name>` hands back the glue_spec node, so the values come from its fields
+    local bs, ps = tex.skip.baselineskip, tex.skip.parskip
+    local ls, ts = tex.skip.lineskip, tex.skip.topskip
+    local params = format(
+      "\\baselineskip=%dsp plus %dsp minus %dsp \\parskip=%dsp plus %dsp minus %dsp " ..
+      "\\lineskip=%dsp \\lineskiplimit=%dsp \\topskip=%dsp",
+      bs.width, bs.stretch, bs.shrink, ps.width, ps.stretch, ps.shrink,
+      (ls and ls.width or 0), tex.dimen.lineskiplimit, (ts and ts.width or 0))
+    local parskip = format("%dsp plus %dsp minus %dsp", ps.width, ps.stretch, ps.shrink)
+    S.boxes[cur.ctx_id] = reflow.entry_from_box(box, cur.ctx_id, params, parskip)
+  end
   local bytes, nlines, nglyphs, bw, bh, bd, flags = "", 0, 0, 0, 0, 0, nil
   if box then
     -- traversal and serialization fused: records are written while walking the nodes
@@ -432,6 +449,39 @@ end
 
 dofile(kpse.find_file("rtex-serve-profile.lua", "lua") or "rtex-serve-profile.lua")(S, dl, dlbin, send)
 
+-- Reflow: put the named units' cached boxes back into the vertical list, let the document's own
+-- output routine decide the pages, and answer with where every unit's rows landed.
+function S.reflow(req)
+  local entries = {}
+  for i, k in ipairs(req.keys or {}) do
+    local e = S.boxes[k]
+    if not e then
+      send{ op = "reflow_result", req = req.id, status = "error",
+            message = "no cached box for unit " .. tostring(k) }
+      return
+    end
+    entries[i] = e
+  end
+  local ok, err = xpcall(function()
+    -- the page box is placed at (1 in + \hoffset, 1 in + \voffset); a live placement counts from
+    -- the paper corner, so the reflow reports its rows in that frame
+    local oneinch = 4736286
+    local top = oneinch + (tex.dimen.voffset or 0)
+    local left = oneinch + (tex.dimen.hoffset or 0)
+    reflow.reflow(entries, { vsize = req.vsize, top = top, left = left, on_done = function(r)
+      -- one list of rows per requested unit, in the order of `keys` (a Lua table keyed by unit
+      -- number would encode as a sparse array)
+      local lists = {}
+      for i, k in ipairs(req.keys or {}) do lists[i] = r.placements[k] or {} end
+      send{ op = "reflow_result", req = req.id, status = "ok", pages = r.page_count,
+            rows = r.rows, ms = r.ms, placements = lists }
+    end })
+  end, debug.traceback)
+  if not ok then
+    send{ op = "reflow_result", req = req.id, status = "error", message = tostring(err) }
+  end
+end
+
 function S.stats()
   send{ op = "stats", requests = S.requests, font_nextid = font.nextid(), node_mem = status.node_mem_usage,
         grouplevel = tex.currentgrouplevel, nest = tex.nest.ptr, luastate = collectgarbage("count"),
@@ -454,6 +504,8 @@ function S.dispatch(req)
       n = n + 1
     end
     send{ op = "ok", id = n }
+  elseif req.op == "reflow" then
+    S.reflow(req)
   elseif req.op == "ping" then
     send{ op = "pong" }
   elseif req.op == "stats" then
@@ -472,6 +524,10 @@ end
 function S.init(boxnum, countnum, cctnum)
   S.boxnum = boxnum
   S.countnum = countnum
+  -- unit boxes kept for the reflow, by context id (a reflow needs every unit's box at once).
+  -- RTEX_REFLOW_CACHE=0 turns the cache off: it costs a copy of every unit's lines per compile
+  -- (measured: 54 µs per unit, about 44 kB per unit).
+  S.boxes = (os.getenv("RTEX_REFLOW_CACHE") ~= "0") and {} or nil
   -- the request pipe first: the host waits for it only after the ready frame
   local req_path = os.getenv("RTEX_REQ")
   if req_path and req_path ~= "" then
@@ -509,7 +565,9 @@ function S.init(boxnum, countnum, cctnum)
   -- images for the display-list traversal
   S.picctl = P.new(cctnum)
   dl.pic_images = S.cache_images
-  tex.print(cctnum, "\\newbox\\rtex@floatbox ")
+  tex.print(cctnum, "\\newbox\\rtex@floatbox " .. reflow.define())
+  -- the reflow's attributes and shipout hook (its registers come from `reflow.define()` above)
+  reflow.init()
   tex.print(cctnum, "\\def\\rtex@picns{rtex_serve}\\def\\rtex@picenvs{" .. table.concat(P.PICTURE_ENVS, ",") ..
             "}\\input{rtex-pic.tex}\\rtex@wrappicall ")
   -- LaTeX counters, and count registers named like them (rtex-counters.lua): idle values

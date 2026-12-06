@@ -195,6 +195,47 @@ impl LayoutStore {
     /// geometry, anchored at the column's first placed row (one fragment per page column); rows beyond the cached placements continue on the
     /// last page (`approximate`). Returns None when the unit has no placement; the bool says
     /// whether the pagination is stale (row count differs from the layout).
+    /// Install a reflow's rows as the unit's placements: from here on the unit sits where the reflow
+    /// put it, so the next live result for it (and every unit after it) places against the new
+    /// pagination instead of the pass's. `rows` are (page, row, x, baseline). Returns the fragments
+    /// to draw, one per page group.
+    pub fn install_reflow(&mut self, id: ParaId, rows: &[(i64, i64, Sp, Sp)]) -> Vec<Fragment> {
+        let Some(&i) = self.by_span.get(&id) else {
+            return Vec::new();
+        };
+        let eu = &mut self.units[i];
+        eu.captured.placements = rows
+            .iter()
+            .map(|&(page, row, x, y)| crate::capture::Placement {
+                page,
+                row,
+                x,
+                y,
+                ..Default::default()
+            })
+            .collect();
+        let mut frags: Vec<Fragment> = Vec::new();
+        for &(page, row, x, y) in rows {
+            match frags.last_mut() {
+                Some(f) if f.page == page => {
+                    f.last_line = row;
+                    f.xs.push(x);
+                    f.baselines.push(y);
+                }
+                _ => frags.push(Fragment {
+                    page,
+                    first_line: row,
+                    last_line: row,
+                    x,
+                    xs: vec![x],
+                    baselines: vec![y],
+                    approximate: false,
+                }),
+            }
+        }
+        frags
+    }
+
     pub fn fragments(&self, id: ParaId, rows: &[(Sp, Sp)]) -> Option<(Vec<Fragment>, bool)> {
         let eu = self.unit(id)?;
         let placements: &Vec<Placement> = &eu.captured.placements;

@@ -10,7 +10,7 @@
 //!   engine), `pass_deliver` (a pass into a layout) and `export`.
 //! - `state`: what those threads share; `diag`: diagnostics from logs.
 
-use crate::document::{FileBuf, IdAllocator};
+use crate::document::{FileBuf, IdAllocator, ParaId};
 use crate::eligibility::{Policy, Reason};
 use crate::layout::LayoutStore;
 use crate::texlive::TexLive;
@@ -119,6 +119,7 @@ impl Session {
             engine_generation: AtomicU64::new(0),
             events: tx,
             pending: Mutex::new(BTreeMap::new()),
+            reflow_jobs: Mutex::new(Vec::new()),
             pending_signal: unbounded(),
             bg_signal: unbounded(),
             shutdown: AtomicBool::new(false),
@@ -219,6 +220,38 @@ impl Session {
             .get(&key)
             .map(|f| f.spans.clone())
             .unwrap_or_default()
+    }
+
+    /// Reflow the given paragraphs: put their cached boxes back into the vertical list and let the
+    /// document's own output routine decide the pages again (see `tex/rtex-reflow.lua`). Blocking;
+    /// the units must have been compiled by the live
+    /// engine (the engine keeps each unit's box for exactly this).
+    ///
+    /// This is the reflow as a service: it reports where the rows landed and does not touch the
+    /// layout, so a caller decides what to do with the placements.
+    pub fn reflow(&self, ids: &[ParaId]) -> Result<ReflowOutcome> {
+        let units: Vec<(ParaId, i64)> = {
+            let layout = self.shared.layout.lock();
+            ids.iter()
+                .map(|id| {
+                    layout
+                        .unit(*id)
+                        .map(|u| (*id, u.uid))
+                        .with_context(|| format!("reflow: no layout unit for {id:?}"))
+                })
+                .collect::<Result<_>>()?
+        };
+        // The engine knows its own page geometry (`\textheight`); the layout's page height is the
+        // whole page box, margins included, so it is not what a reflow should break at.
+        let vsize = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.shared
+            .reflow_jobs
+            .lock()
+            .push(ReflowJob { units, vsize, install: false, reply: Some(tx) });
+        self.shared.pending_signal.0.send(()).ok();
+        rx.recv_timeout(Duration::from_secs(60))
+            .context("reflow: the engine did not answer")?
     }
 
     pub fn request_layout(&self) {

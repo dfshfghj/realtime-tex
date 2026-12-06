@@ -110,6 +110,16 @@ pub enum Event {
         pdf_fallback: Option<PathBuf>,
         wall_ms: u64,
     },
+    /// A reflow placed the document's rows: the pagination now comes from replaying the cached
+    /// boxes, not from a pass. It carries the *current* layout version (a reflow is not a layout),
+    /// and a pass that supersedes it follows.
+    ReflowPlaced {
+        versions: Versions,
+        /// One entry per unit the reflow placed, in document order.
+        placements: Vec<ParagraphPlacement>,
+        pages_total: i64,
+        wall_ms: u64,
+    },
     Diagnostics {
         source: String,
         items: Vec<Diagnostic>,
