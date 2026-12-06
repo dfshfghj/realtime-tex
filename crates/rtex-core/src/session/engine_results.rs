@@ -327,13 +327,14 @@ fn place_and_send(
 /// Ask the engine thread for a reflow of every unit it has compiled. Fire and forget: the answer is
 /// installed into the layout and sent to the host as a `LayoutUpdate` (see `install_reflow`).
 fn request_reflow(s: &Shared) {
+    // every unit of the document, in order: a reflow that skips one does not reproduce the
+    // pagination (the units after it move), so the answer is only installed when they all had a box
     let units: Vec<(crate::document::ParaId, i64)> = {
-        // layout before live: the same order `place_rows` takes them in
         let layout = s.layout.lock();
-        let live = s.live.lock();
-        live.ids()
-            .into_iter()
-            .filter_map(|id| layout.unit(id).map(|u| (id, u.uid)))
+        layout
+            .units
+            .iter()
+            .filter_map(|u| u.span.map(|id| (id, u.uid)))
             .collect()
     };
     if units.is_empty() {

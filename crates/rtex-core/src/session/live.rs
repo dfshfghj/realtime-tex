@@ -95,11 +95,6 @@ pub(super) struct LiveUnits {
 }
 
 impl LiveUnits {
-    /// Every unit the live engine has a result for (and so a cached box for).
-    pub fn ids(&self) -> Vec<ParaId> {
-        self.units.keys().copied().collect()
-    }
-
     pub fn get(&self, id: ParaId) -> Option<&LiveUnit> {
         self.units.get(&id)
     }

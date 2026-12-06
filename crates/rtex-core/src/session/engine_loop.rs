@@ -109,6 +109,13 @@ impl EngineLoop {
                 if !rr.ok() {
                     bail!("reflow: {}", rr.message.unwrap_or_else(|| rr.status.clone()));
                 }
+                if rr.replayed < rr.total {
+                    bail!(
+                        "reflow: no cached box for {} of {} units",
+                        rr.total - rr.replayed,
+                        rr.total
+                    );
+                }
                 Ok(rr)
             }).map(|rr| {
                 let mut units = Vec::with_capacity(job.units.len());

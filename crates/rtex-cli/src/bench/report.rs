@@ -1,6 +1,7 @@
 //! The benchmark report and its Markdown and CSV forms.
 
 use super::gates::*;
+use super::reflow::*;
 use super::roundtrip::*;
 use super::{PAPER_LINEBREAK_MS, PAPER_ROUNDTRIP_MS};
 use anyhow::Result;
@@ -14,6 +15,7 @@ pub struct BenchReport {
     pub hardware_factor: f64,
     pub linebreak_ms: BTreeMap<String, (f64, f64)>,
     pub results: Vec<CategoryResult>,
+    pub reflow: Vec<ReflowResult>,
     pub gates: Vec<Gate>,
     pub pass: bool,
 }
@@ -30,6 +32,21 @@ pub fn write_markdown(report: &BenchReport, path: &Path) -> Result<()> {
     md.push_str("\n## Warm-session round trips (apply_edit → ParagraphUpdate in hand)\n\n| Project | Category | Lines | Glyphs | Individual median | P95 | TeX | Traverse | Pack | Amortized median | Overhead share |\n|---|---|---|---|---|---|---|---|---|---|---|\n");
     for r in &report.results {
         md.push_str(&format!("| {} | {} | {} | {} | {:.3} ms | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} ms | {:.0} % |\n", r.project, r.category, r.lines, r.glyphs, r.individual_total.median, r.individual_total.p95, r.individual_tex.median, r.individual_traverse.median, r.individual_pack.median, r.amortized_total.median, r.overhead_share_median * 100.0));
+    }
+    if !report.reflow.is_empty() {
+        md.push_str("\n## Reflow (replaying the cached boxes, against the pass it stands in for)\n\n| Project | Units | Replayed | Pages | Reflow median | ms/unit | Share of the pass | Equal to live |\n|---|---|---|---|---|---|---|---|\n");
+        for r in &report.reflow {
+            md.push_str(&format!(
+                "| {} | {} | {} | {} | {:.2} ms | {:.3} | {:.1} % | {} |\n",
+                r.project, r.units, r.replayed, r.pages, r.reflow_ms.median, r.ms_per_unit,
+                r.share_of_pass * 100.0,
+                if r.equal {
+                    "yes".to_string()
+                } else {
+                    format!("**{} of {}**", r.mismatched, r.replayed)
+                }
+            ));
+        }
     }
     md.push_str(&format!("\nPaper references: short round trip {:.2} ms, medium {:.2} ms.\n\n## Gates\n\n| Gate | Value | Limit | Pass | Note |\n|---|---|---|---|---|\n", PAPER_ROUNDTRIP_MS[0].1, PAPER_ROUNDTRIP_MS[1].1));
     for g in &report.gates {

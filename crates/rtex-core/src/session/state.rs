@@ -113,6 +113,7 @@ pub struct ReflowRow {
 pub struct ReflowOutcome {
     pub pages: i64,
     pub rows: i64,
+    /// Time the engine measured for the replay itself (TeX side).
     pub ms: f64,
     pub units: Vec<(ParaId, Vec<ReflowRow>)>,
 }

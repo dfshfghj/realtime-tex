@@ -2107,8 +2107,9 @@ fn reflow_places_a_live_units_rows() {
     assert!(format!("{err}").contains("no cached box"), "{err}");
 }
 
-/// A live result that moves rows asks for a reflow: the new pagination reaches the host as a
-/// `LayoutUpdate` before the pass that follows, which is what supersedes it.
+/// A live result that moves rows asks for a reflow: when every unit of the document has been
+/// compiled (so the replay can cover it), the new pagination reaches the host as `ReflowPlaced`
+/// before the pass that follows, which is what supersedes it.
 #[test]
 fn a_stale_result_is_reflowed_before_the_pass_lands() {
     let body = "The first paragraph of the reflow policy test, one line of text.\n\n\
@@ -2118,13 +2119,35 @@ fn a_stale_result_is_reflowed_before_the_pass_lands() {
         return;
     };
     let _ = wait_layout(&s);
+    // compile the two paragraphs that will not change, so the replay can cover the document
+    for needle in ["The second paragraph", "The third paragraph"] {
+        let doc = s.document_text("main.tex").unwrap();
+        let sp = s
+            .spans("main.tex")
+            .into_iter()
+            .find(|sp| doc[sp.range.clone()].contains(needle))
+            .expect(needle);
+        let at = sp.range.start + doc[sp.range.clone()].find(' ').unwrap();
+        let r = s
+            .apply_edit(
+                "main.tex",
+                Edit {
+                    start_byte: at,
+                    end_byte: at,
+                    text: " y".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(r.routed, "fast", "{needle}: {:?}", r.reasons);
+        let _ = wait(&s, 30, |e| matches!(e, Event::ParagraphUpdate { .. }));
+    }
+    // now grow the first paragraph by a line: the units after it have to move
     let doc = s.document_text("main.tex").unwrap();
-    let spans = s.spans("main.tex");
-    let first = spans
-        .iter()
+    let first = s
+        .spans("main.tex")
+        .into_iter()
         .find(|sp| doc[sp.range.clone()].contains("The first paragraph"))
         .expect("the first paragraph");
-    // grow the paragraph by two lines: the units after it have to move
     let pos = first.range.start + doc[first.range.clone()].find(' ').unwrap();
     let filler = " one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
     let r = s
@@ -2151,7 +2174,6 @@ fn a_stale_result_is_reflowed_before_the_pass_lands() {
         }
     }
     let placements = reflowed.expect("a ReflowPlaced event");
-    // the edited unit is there, and its rows moved below where it started
     let edited = placements
         .iter()
         .find(|p| p.par_id == first.id)

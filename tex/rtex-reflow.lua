@@ -286,6 +286,7 @@ function R.insert_line(i, k)
 end
 
 function R.next_line(i, k)
+  local t_a = tod()
   local u = units[i]
   if not u then return end
   local n = u.lines and u.lines[k]
@@ -313,6 +314,7 @@ function R.next_unit(i)
   local c = node.copy_list(u.box)
   if os.getenv("RTEX_INSERT_NOCOPY") == "1" and u.kind == "insert" then c = u.box end
   tex.box[2] = c
+  t_copy = (t_copy or 0) + (tod() - t_a)
   if os.getenv("RTEX_INSERT_TRACE") == "1" then
     out(string.format("next_unit(%d): kind=%s box2 h=%s d=%s head=%s", i, tostring(u.kind),
       tostring(tex.box[2] and tex.box[2].height), tostring(tex.box[2] and tex.box[2].depth),
@@ -422,7 +424,11 @@ local function line_tokens(u, i)
   if u.params and os.getenv("RTEX_PARAM_APPLY") ~= "0" then parts[#parts + 1] = u.params end
   for k = 1, #u.lines do
     local lead = (k == 1) and "" or "\\par"
-    parts[#parts + 1] = string.format(lead .. "\\directlua{R_reflow_line(%d,%d)}\\box2", i, k)
+    if R.fn_line and os.getenv("RTEX_REFLOW_DIRECTLUA") ~= "1" then
+      parts[#parts + 1] = lead .. "\\luafunction" .. R.fn_line .. " \\box2"
+    else
+      parts[#parts + 1] = string.format(lead .. "\\directlua{R_reflow_line(%d,%d)}\\box2", i, k)
+    end
   end
   return table.concat(parts, " ")
 end
@@ -528,9 +534,14 @@ local function program(list, vsize, done_fn, count)
     local nxt = list[i + 1]
     parts[#parts + 1] = contribution(list[i], i, nxt and nxt.parskip)
   end
+  -- the replay is done when the material is in the list; `\clearpage` below ships it, which is a
+  -- different cost (LaTeX's output routine and the PDF writer, per page)
+  parts[#parts + 1] = (R.fn_mark and os.getenv("RTEX_REFLOW_DIRECTLUA") ~= "1")
+    and ("\\luafunction" .. R.fn_mark .. " ") or "\\directlua{R_reflow_mark()}"
   parts[#parts + 1] = "\\clearpage"
   parts[#parts + 1] = "\\global\\c@page=\\" .. LOOPCOUNT
-  parts[#parts + 1] = "\\directlua{" .. done_fn .. "()}"
+  parts[#parts + 1] = (R.fn_done and os.getenv("RTEX_REFLOW_DIRECTLUA") ~= "1")
+    and ("\\luafunction" .. R.fn_done .. " ") or ("\\directlua{" .. done_fn .. "()}")
   return table.concat(parts, "\n")
 end
 
@@ -540,7 +551,11 @@ end
 -- `entries` is an array in document order of
 --   { key = <unit key>, kind = "vbox"|"float", box = <node>, env = "figure", spec = "[t]" }
 function R.reflow(entries, opts)
-
+  -- one reflow at a time: the program runs inside TeX, and the serve may be asked for another one
+  -- while it does (a live result asks for a reflow). A nested replay would reset the cursor and the
+  -- outer one would contribute nothing.
+  if R.busy then return false end
+  R.busy = true
   opts = opts or {}
   units = entries
   on_done = opts.on_done
@@ -554,6 +569,15 @@ function R.reflow(entries, opts)
   _G.R_reflow_line = R.next_line
   _G.R_insert_line = R.insert_line
   _G.R_reflow_done = function() R.done() end
+  _G.R_reflow_mark = R.mark_time
+  R.slots()
+  queue, qhead, qcalls = {}, 1, 0
+  for i = 1, #entries do
+    local e = entries[i]
+    if e.kind == "vbox" and e.lines then
+      for k = 1, #e.lines do queue[#queue + 1] = { u = i, k = k } end
+    end
+  end
   local vsize = opts.vsize or tex.dimen.textheight or tex.dimen.vsize
   if os.getenv("RTEX_REFLOW_DUMP") then
     out("mode before program: " .. tostring(status and status.mode) ..
@@ -581,6 +605,9 @@ function R.reflow(entries, opts)
   local f = assert(io.open(path, "w"))
   f:write(prog)
   f:close()
+  -- removed as soon as the program has been read (`\input` reads it whole): the file is written
+  -- next to the job, which for the engine is the project directory
+  R.program_path = path
   tex.print("\\input{" .. path .. "}")
 end
 
@@ -598,11 +625,75 @@ function R.result()
     per_unit[the] = list
     rows = rows + #list
   end
+  local t1 = tod()
   return { placements = per_unit, page_count = pages, rows = rows,
-           units = units and #units or 0, ms = t0 and (tod() - t0) * 1000 or 0 }
+           units = units and #units or 0, ms = t0 and (t1 - t0) * 1000 or 0,
+           -- the replay alone, and what `\clearpage` then cost to ship the pages
+           replay_ms = (t0 and t_mark) and (t_mark - t0) * 1000 or 0,
+           ship_ms = (t_mark and t1) and (t1 - t_mark) * 1000 or 0 }
 end
 
+-- The program hands the boxes over one call at a time. `\directlua{...}` compiles a chunk per call,
+-- which in the engine's Lua state costs ~90 µs a line; `\luafunction<N>` calls a registered function
+-- instead, and the contributions are in document order anyway, so a cursor is enough.
+-- `queue`/`qhead` are plain globals: `R.reflow` fills them and `R.cursor` (defined below) consumes
+-- them. A `local` here would be a different variable from the one `R.reflow` assigns.
+queue, qhead = {}, 1
+
+function R.cursor()
+  qcalls = (qcalls or 0) + 1
+  local e = queue[qhead]
+  if not e then return end
+  qhead = qhead + 1
+  local u = units[e.u]
+  local n = u and u.lines and u.lines[e.k]
+  if not n then return end
+  local t_a = tod()
+  local c = node.copy_list(n)
+  c.next = nil
+  tex.box[2] = c
+  t_copy = (t_copy or 0) + (tod() - t_a)
+end
+
+function R.slots()
+  if R.fn_line then return end
+  -- `#fns` is not the last index (the table has holes: the serve keeps its own slots), so the
+  -- highest one is found explicitly — taking `#fns + 1` overwrote the serve's callbacks
+  local fns = lua.get_functions_table()
+  local max = 0
+  for k in pairs(fns) do
+    if type(k) == "number" and k > max then max = k end
+  end
+  local function slot(fn)
+    max = max + 1
+    fns[max] = fn
+    return max
+  end
+  R.fn_line = slot(function() R.cursor() end)
+  R.fn_mark = slot(function() R.mark_time() end)
+  R.fn_done = slot(function() R.done() end)
+end
+
+-- Called by the program just before `\clearpage`: from here on the time is shipping, not replaying.
+function R.mark_time() t_mark = tod() end
+
+-- Time spent inside `next_line` (the node copy), so the replay's cost can be split between the Lua
+-- side and TeX appending the boxes.
+function R.copy_ms() return (t_copy or 0) * 1000 end
+
+function R.queue_state()
+  return string.format("units %d, queue %d, cursor calls %d",
+    units and #units or -1, #queue, qcalls or 0)
+end
+
+function R.busy_state() return R.busy == true end
+
 function R.done()
+  R.busy = false
+  if R.program_path then
+    os.remove(R.program_path)
+    R.program_path = nil
+  end
   collecting = false
   local r = R.result()
   if on_done then

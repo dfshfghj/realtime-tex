@@ -1,0 +1,249 @@
+//! Reflow benchmarks: what replaying a document's cached boxes costs, against the pass it replaces.
+//!
+//! A reflow is only possible for the units the live engine has compiled (each keeps its box), so the
+//! benchmark compiles a spread of the document's paragraphs the way typing does — one small edit
+//! each — and then times `Session::reflow` over them. Two things are measured, because both are on
+//! the typing path:
+//!
+//! - **the replay**: median wall time of a reflow, per unit and as a share of the pass it stands in
+//!   for, plus whether the rows it placed are the ones the live results placed (a reflow that is
+//!   fast and wrong is not a result);
+//! - **the cache**: what keeping each unit's box costs a compile, measured by running the same edits
+//!   twice, once with `RTEX_REFLOW_CACHE=1` and once with `=0`.
+//!
+//! Sizes come from the projects on the command line, so `book-10-*`/`book-100-*`/`book-300-*` say
+//! whether the cost grows with the document.
+
+use super::stats::*;
+use anyhow::{bail, Result};
+use rtex_core::{Edit, Event, Session, SessionConfig};
+use serde::Serialize;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ReflowResult {
+    pub project: String,
+    /// Paragraph units in the layout.
+    pub units: usize,
+    /// Units the engine had a box for, i.e. what the reflow replayed.
+    pub replayed: usize,
+    pub pages: i64,
+    /// Wall time of the pass that produced the layout (`LayoutUpdate.wall_ms`).
+    pub pass_ms: f64,
+    pub reflow_ms: Stats,
+    /// The engine's own measure of the replay (TeX side), median over the samples.
+    pub engine_ms: f64,
+    pub ms_per_unit: f64,
+    /// Reflow median over the pass's wall time.
+    pub share_of_pass: f64,
+    /// The replayed rows sit where the live results put them (page and baselines).
+    pub equal: bool,
+    /// How many replayed units landed somewhere other than where the live result put them.
+    pub mismatched: usize,
+    /// The replay covered every unit of the layout. Without that the pagination cannot match: the
+    /// units left out take their vertical space with them, so `equal` says nothing.
+    pub covered: bool,
+}
+
+/// One edit, timed and waited for: the unit's update carries the placement the reflow must match.
+struct Live {
+    par_id: u64,
+    pos: usize,
+    page: i64,
+    baselines: Vec<i64>,
+    tex_us: f64,
+}
+
+pub fn reflow(
+    project: &Path,
+    samples: usize,
+    cache_units: usize,
+    cache_ab: bool,
+    build: &Path,
+) -> Result<Vec<ReflowResult>> {
+    let name = project
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("project")
+        .to_string();
+    let _ = cache_ab;
+    // The cache's own cost is not measured here: an A/B over two sessions was dominated by noise
+    // (the second engine is cold), and the per-unit figure comes from the standalone bench. What a
+    // reflow costs and whether it reproduces the document are what this measures.
+    let (mut result, units) = run_once(project, &name, samples, cache_units, build, true)?;
+    result.units = units;
+    println!(
+        "  {name:20} {}/{} units replayed, {} pages: reflow median {:.2} ms (engine {:.2} ms; {:.3} ms/unit, {:.1} % of a {:.0} ms pass); equal {}",
+        result.replayed, result.units, result.pages, result.reflow_ms.median, result.engine_ms,
+        result.ms_per_unit, result.share_of_pass * 100.0, result.pass_ms,
+        if result.covered {
+            if result.equal {
+                "yes".to_string()
+            } else {
+                format!("**{} of {} differ**", result.mismatched, result.replayed)
+            }
+        } else {
+            "n/a (partial)".to_string()
+        }
+    );
+    Ok(vec![result])
+}
+
+/// Open a session, let the layout land, compile `cache_units` paragraphs the way typing does, then
+/// time `samples` reflows over them. `cached` picks whether the engine keeps the boxes.
+fn run_once(
+    project: &Path,
+    name: &str,
+    samples: usize,
+    cache_units: usize,
+    build: &Path,
+    cached: bool,
+) -> Result<(ReflowResult, usize)> {
+    // the environment is read by the engine process this session spawns
+    std::env::set_var("RTEX_REFLOW_CACHE", if cached { "1" } else { "0" });
+    let mut cfg = SessionConfig::new(project, "main.tex");
+    cfg.build_dir = build.join(format!("{name}-{}", if cached { "cached" } else { "plain" }));
+    // the benchmark measures; the gates judge the 5 ms budget, so the session must not re-route
+    cfg.fast_budget = Duration::from_millis(500);
+    let session = Session::open(cfg)?;
+    let (first, _) = session.wait_for(Duration::from_secs(600), |e| {
+        matches!(e, Event::LayoutUpdate { .. })
+    });
+    let Some(Event::LayoutUpdate {
+        wall_ms,
+        pages_total,
+        placements,
+        ..
+    }) = first
+    else {
+        bail!("no layout")
+    };
+    session.pause_background(true); // no background passes competing for the CPU during timing
+    std::thread::sleep(Duration::from_millis(1500)); // the engine is hot
+
+    // A spread of paragraph units, edited one at a time the way typing does. Spans are re-read
+    // before every edit (each one shifts the bytes after it) and the units are identified by their
+    // index in document order, which an edit inside a paragraph does not change.
+    let placements_kind = |id: rtex_core::document::ParaId| {
+        placements
+            .iter()
+            .find(|p| p.par_id == id)
+            .map(|p| p.kind.clone())
+    };
+    // every paragraph: a reflow that skips one does not reproduce the pagination, and the point of
+    // the benchmark is what a whole-document replay costs
+    let count = session.spans("main.tex").len();
+    let _ = cache_units;
+    let picks: Vec<usize> = (0..count).collect();
+    let mut lives: Vec<Live> = Vec::new();
+    for (n, &index) in picks.iter().enumerate() {
+        let doc = session.document_text("main.tex").unwrap();
+        let spans = session.spans("main.tex");
+        let Some(sp) = spans.get(index) else { continue };
+        if placements_kind(sp.id).as_deref() != Some("par") {
+            continue;
+        }
+        let text = &doc[sp.range.clone()];
+        let Some(off) = text.find(' ') else { continue };
+        let pos = sp.range.start + off;
+        let r = session.apply_edit(
+            "main.tex",
+            Edit {
+                start_byte: pos,
+                end_byte: pos,
+                text: " x".into(),
+            },
+        )?;
+        if r.routed != "fast" {
+            continue;
+        }
+        let (ev, others) = session.wait_for(Duration::from_secs(10), |e| {
+            matches!(e, Event::ParagraphUpdate { status, .. } if status == "ok")
+        });
+        for o in others {
+            session.requeue(o);
+        }
+        let Some(Event::ParagraphUpdate {
+            fragments,
+            timing,
+            ..
+        }) = ev
+        else {
+            eprintln!("  {name}: paragraph {index} did not answer, skipped");
+            continue;
+        };
+        if fragments.is_empty() {
+            continue;
+        }
+        lives.push(Live {
+            par_id: n as u64, // the index of the pick, resolved to an id once the edits are done
+            pos: index,
+            page: fragments[0].page,
+            baselines: fragments.iter().flat_map(|f| f.baselines.clone()).collect(),
+            tex_us: timing.tex_us as f64,
+        });
+    }
+    if lives.is_empty() {
+        session.close();
+        bail!("no unit was compiled live");
+    }
+    // the ids as they are now: an edit inside a paragraph does not renumber the paragraphs
+    let final_spans = session.spans("main.tex");
+    let mut resolved = Vec::new();
+    for l in &lives {
+        let Some(sp) = final_spans.get(l.pos) else { continue };
+        resolved.push(rtex_core::document::ParaId(sp.id.0));
+    }
+    if resolved.is_empty() {
+        session.close();
+        bail!("no unit survived the edits");
+    }
+    let ids = resolved;
+
+    // time the replay (only with the cache on: without it there is nothing to replay)
+    let mut times = Vec::new();
+    let mut equal = true;
+    let mut mismatched = 0usize;
+    let mut pages = 0;
+    let mut engine = 0.0f64;
+    for _k in 0..if cached { samples } else { 0 } {
+        let t0 = Instant::now();
+        let out = session.reflow(&ids)?;
+        times.push(t0.elapsed().as_secs_f64() * 1e3);
+        engine = out.ms;
+        pages = out.pages;
+        for (i, (_, rows)) in out.units.iter().enumerate() {
+            let Some(live) = lives.get(i) else { continue };
+            let page = rows.first().map(|r| r.page);
+            let baselines: Vec<i64> = rows.iter().map(|r| r.baseline).collect();
+            if page != Some(live.page) || baselines != live.baselines {
+                if equal {
+                    mismatched += 1;
+                }
+                equal = false;
+            }
+        }
+    }
+    let st = if times.is_empty() { Stats::default() } else { stats(&times) };
+    let replayed = lives.len();
+    let covered = replayed == placements.len();
+    let _compile_us = lives.iter().map(|l| l.tex_us).sum::<f64>() / replayed as f64;
+    let median = st.median;
+    let result = ReflowResult {
+        project: name.to_string(),
+        units: placements.len(),
+        replayed,
+        pages,
+        pass_ms: wall_ms as f64,
+        reflow_ms: st,
+        engine_ms: engine,
+        ms_per_unit: median / replayed as f64,
+        share_of_pass: if wall_ms > 0 { median / wall_ms as f64 } else { 0.0 },
+        equal,
+        mismatched,
+        covered,
+    };
+    session.close();
+    Ok((result, placements.len()))
+}

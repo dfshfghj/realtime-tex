@@ -171,6 +171,10 @@ enum Cmd {
         /// Fewer samples everywhere (smoke run).
         #[arg(long)]
         quick: bool,
+        /// Projects to reflow-benchmark (default: none). Each one is opened, a spread of its
+        /// paragraphs is compiled live, and the replay over them is timed against the pass.
+        #[arg(long, num_args = 0..)]
+        reflow: Vec<PathBuf>,
     },
     /// Export a PDF through a session (clean build loop, status reported) and optionally compare
     /// it with an independent clean lualatex build.
@@ -328,9 +332,10 @@ fn main() -> anyhow::Result<()> {
             build,
             out,
             quick,
+            reflow,
         } => {
             let (samples, inner) = if quick { (30, 10) } else { (samples, inner) };
-            let r = bench::run_all(project, categories, samples, inner, build, out, quick)?;
+            let r = bench::run_all(project, reflow, categories, samples, inner, build, out, quick)?;
             if !r.pass {
                 std::process::exit(1);
             }

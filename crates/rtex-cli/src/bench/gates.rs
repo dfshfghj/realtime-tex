@@ -1,6 +1,7 @@
 //! The limits a benchmark run is checked against, each scaled by the hardware factor.
 
 use super::report::*;
+use super::reflow::ReflowResult;
 use super::roundtrip::*;
 use serde::Serialize;
 
@@ -194,6 +195,59 @@ pub fn gates(report: &mut BenchReport) {
                     "{:.3} ms vs {:.3} ms",
                     b.individual_total.median, a.individual_total.median
                 ),
+            });
+        }
+    }
+    // The reflow: it must place what the live results placed, be several times cheaper than the pass
+    // it stands in for, and cost per page rather than per unit (shipping a page is what it pays for).
+    if !report.reflow.is_empty() {
+        let covered: Vec<&ReflowResult> = report.reflow.iter().filter(|r| r.covered).collect();
+        let wrong: usize = covered.iter().map(|r| r.mismatched).sum();
+        let replayed: usize = covered.iter().map(|r| r.replayed).sum();
+        let share = if replayed > 0 { wrong as f64 / replayed as f64 } else { 0.0 };
+        gates.push(Gate {
+            name: "reflow accuracy (units placed elsewhere, share)".into(),
+            value: share,
+            limit: 0.005,
+            pass: share <= 0.005,
+            note: format!("{wrong} of {replayed} units in {} covered projects", covered.len()),
+        });
+        let big = covered
+            .iter()
+            .copied()
+            .max_by_key(|r| r.replayed)
+            .or_else(|| report.reflow.iter().max_by_key(|r| r.replayed));
+        if let Some(b) = big {
+            let per_page = if b.pages > 0 {
+                b.reflow_ms.median / b.pages as f64
+            } else {
+                f64::INFINITY
+            };
+            gates.push(Gate {
+                name: format!("reflow cost per page ({})", b.project),
+                value: per_page,
+                limit: 8.0 * h,
+                pass: per_page <= 8.0 * h,
+                note: format!("{:.2} ms over {} pages", b.reflow_ms.median, b.pages),
+            });
+            gates.push(Gate {
+                name: format!("reflow is at least 3x cheaper than the pass ({})", b.project),
+                value: b.share_of_pass,
+                limit: 0.33,
+                pass: b.share_of_pass <= 0.33,
+                note: format!("{:.0} ms vs {:.0} ms", b.reflow_ms.median, b.pass_ms),
+            });
+        }
+        let small = report.reflow.iter().find(|r| r.project.contains("book-10-"));
+        let big100 = report.reflow.iter().find(|r| r.project.contains("book-100-"));
+        if let (Some(a), Some(b)) = (small, big100) {
+            let ratio = b.ms_per_unit / a.ms_per_unit;
+            gates.push(Gate {
+                name: "reflow size independence (100p/10p per unit)".into(),
+                value: ratio,
+                limit: 2.0,
+                pass: (0.5..=2.0).contains(&ratio),
+                note: format!("{:.3} ms/unit vs {:.3}", b.ms_per_unit, a.ms_per_unit),
             });
         }
     }

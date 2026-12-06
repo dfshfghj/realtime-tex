@@ -4,6 +4,7 @@
 
 mod gates;
 mod linebreak;
+mod reflow;
 mod report;
 mod roundtrip;
 mod stats;
@@ -11,6 +12,7 @@ mod stats;
 pub use gates::gates;
 pub use linebreak::linebreak;
 pub use report::{machine_string, write_csv, write_markdown, BenchReport};
+pub use reflow::{reflow, ReflowResult};
 pub use roundtrip::roundtrip;
 
 use anyhow::Result;
@@ -30,6 +32,7 @@ pub const PAPER_ROUNDTRIP_MS: [(&str, f64); 2] = [("short", 0.79), ("medium", 6.
 
 pub fn run_all(
     projects: Vec<PathBuf>,
+    reflow_projects: Vec<PathBuf>,
     categories: Vec<String>,
     samples: usize,
     inner: usize,
@@ -64,6 +67,13 @@ pub fn run_all(
         println!("== round trips: {}", p.display());
         let mut r = roundtrip(p, &categories, samples, inner, &build)?;
         report.results.append(&mut r);
+    }
+    if !reflow_projects.is_empty() {
+        for p in &reflow_projects {
+            println!("== reflow: {}", p.display());
+            let mut r = reflow(p, (samples / 10).max(5), 32, !quick, &build)?;
+            report.reflow.append(&mut r);
+        }
     }
     gates(&mut report);
     for g in &report.gates {

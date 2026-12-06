@@ -93,9 +93,16 @@ pub struct ReflowResult {
     pub rows: i64,
     #[serde(default)]
     pub ms: f64,
-    /// One list of rows per requested unit, in the order of the request's `keys`.
+    /// One list of rows per unit the engine could replay, in the order of the request's `keys`
+    /// (units without a cached box are left out).
     #[serde(default)]
     pub placements: Vec<Vec<ReflowPlacement>>,
+    /// How many of the requested units had a cached box, out of how many were asked for. A reflow
+    /// reproduces the document only when the two are equal.
+    #[serde(default)]
+    pub replayed: i64,
+    #[serde(default)]
+    pub total: i64,
 }
 
 impl ReflowResult {

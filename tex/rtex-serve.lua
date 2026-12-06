@@ -452,15 +452,29 @@ dofile(kpse.find_file("rtex-serve-profile.lua", "lua") or "rtex-serve-profile.lu
 -- Reflow: put the named units' cached boxes back into the vertical list, let the document's own
 -- output routine decide the pages, and answer with where every unit's rows landed.
 function S.reflow(req)
-  local entries = {}
-  for i, k in ipairs(req.keys or {}) do
+  if reflow.busy_state() then
+    send{ op = "reflow_result", req = req.id, status = "error",
+          message = "a reflow is already running" }
+    return
+  end
+  if not S.boxes then
+    send{ op = "reflow_result", req = req.id, status = "error",
+          message = "the reflow cache is off (RTEX_REFLOW_CACHE=0)" }
+    return
+  end
+  -- A reflow only reproduces the document when it replays every unit: the answer says how many it
+  -- could (units the engine has not compiled have no box, and the host installs nothing then).
+  local entries, replayed = {}, 0
+  for _, k in ipairs(req.keys or {}) do
     local e = S.boxes[k]
-    if not e then
-      send{ op = "reflow_result", req = req.id, status = "error",
-            message = "no cached box for unit " .. tostring(k) }
-      return
+    if e then
+      entries[#entries + 1] = e
+      replayed = replayed + 1
     end
-    entries[i] = e
+  end
+  if replayed == 0 then
+    send{ op = "reflow_result", req = req.id, status = "error", message = "no cached box" }
+    return
   end
   local ok, err = xpcall(function()
     -- the page box is placed at (1 in + \hoffset, 1 in + \voffset); a live placement counts from
@@ -472,9 +486,14 @@ function S.reflow(req)
       -- one list of rows per requested unit, in the order of `keys` (a Lua table keyed by unit
       -- number would encode as a sparse array)
       local lists = {}
-      for i, k in ipairs(req.keys or {}) do lists[i] = r.placements[k] or {} end
+      for i, e in ipairs(entries) do lists[i] = r.placements[e.key] or {} end
+      texio.write_nl("term and log", string.format(
+        "reflow: replay %.2f ms (copy %.2f ms), ship %.2f ms, %d pages, %d rows; %s",
+        r.replay_ms or 0, reflow.copy_ms(), r.ship_ms or 0, r.page_count, r.rows,
+        reflow.queue_state()))
       send{ op = "reflow_result", req = req.id, status = "ok", pages = r.page_count,
-            rows = r.rows, ms = r.ms, placements = lists }
+            rows = r.rows, ms = r.ms, placements = lists,
+            replayed = replayed, total = #(req.keys or {}) }
     end })
   end, debug.traceback)
   if not ok then
