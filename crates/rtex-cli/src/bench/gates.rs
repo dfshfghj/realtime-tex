@@ -208,8 +208,8 @@ pub fn gates(report: &mut BenchReport) {
         gates.push(Gate {
             name: "reflow accuracy (units placed elsewhere, share)".into(),
             value: share,
-            limit: 0.005,
-            pass: share <= 0.005,
+            limit: 0.0,
+            pass: share == 0.0,
             note: format!("{wrong} of {replayed} units in {} covered projects", covered.len()),
         });
         let big = covered
