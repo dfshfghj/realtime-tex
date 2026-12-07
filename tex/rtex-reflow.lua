@@ -28,6 +28,8 @@ local tod = os.gettimeofday
 local GLUE, HLIST, VLIST = node.id("glue"), node.id("hlist"), node.id("vlist")
 
 local PAGEBOX, LOOPCOUNT = "rtexreflowpage", "rtexreflowloop"
+local PENALTY = node.id("penalty")
+local GLUE = node.id("glue")
 local HTREG, DEPTHREG, GLUEREG = "rtexreflowht", "rtexreflowdepth", "rtexreflowglue"
 
 -- Page origin: the rows are measured from the top-left of the page box this module ships, while a
@@ -51,6 +53,7 @@ local collecting = false
 -- input nesting at 1 after a compile (measured: engine_robustness::errors_do_not_poison_the_server).
 function R.define()
   return "\\newbox\\" .. PAGEBOX .. " \\newcount\\" .. LOOPCOUNT ..
+    " \\newtoks\\rtexreflowoutput \\newtoks\\rtexreflowout " ..
     " \\newdimen\\" .. DEPTHREG .. " \\newdimen\\" .. HTREG .. " \\newdimen\\" .. GLUEREG .. " "
 end
 
@@ -58,8 +61,21 @@ function R.init()
   local cct = ""
   R.attr_unit = luatexbase.new_attribute("rtex_reflow_unit")
   R.attr_row = luatexbase.new_attribute("rtex_reflow_row")
+  -- the number of the page box register, for the cheap output routine
+  local ok, t = pcall(token.create, "\\" .. PAGEBOX)
+  if ok and t then R.pagebox = t.index end
   luatexbase.add_to_callback("pre_shipout_filter", function(box)
-    if collecting then R.collect_page(box) end
+    if collecting then
+      R.collect_page(box)
+      -- the page has been read: writing it to the PDF is what costs ~4 ms; a reflow only needs the
+      -- positions, so an empty page of the same size goes out instead (the document's own pages are
+      -- produced by a pass, never by a reflow)
+      if os.getenv("RTEX_REFLOW_BLANKSHIP") == "1" then
+        local blank = node.new(node.id("hlist"))
+        blank.width, blank.height, blank.depth = box.width, box.height, box.depth
+        return blank
+      end
+    end
     return box
   end, "rtex-reflow")
 end
@@ -165,7 +181,54 @@ local function dump_items(head, d, out_lines, limit)
 end
 
 function R.collect_page(box)
+  if ship_times then
+    ship_times[#ship_times + 1] = tod()
+    local t = tod()
+    local ok = true
+    -- (the walk itself is timed below, around the traversal)
+    _ = ok
+  end
   pages = pages + 1
+  local dump_page = tonumber(os.getenv("RTEX_REFLOW_DUMP_PAGE") or "")
+  if dump_page and pages == dump_page then
+    -- the tail of the page, depth <= 2: the break is at the end of it
+    local lines = {}
+    local function desc(n)
+      local t = node.type(n.id)
+      if n.id == GLUE then
+        return "glue w=" .. tostring(n.width) .. " st=" .. tostring(n.stretch) .. " sh=" .. tostring(n.shrink)
+      elseif n.id == PENALTY then
+        return "penalty " .. tostring(n.value)
+      elseif n.id == HLIST or n.id == node.id("vlist") then
+        return t .. " h=" .. tostring(n.height) .. " d=" .. tostring(n.depth) .. " w=" .. tostring(n.width)
+      elseif n.id == node.id("kern") then
+        return "kern " .. tostring(n.kern)
+      end
+      return t
+    end
+    local function walk(n, depth)
+      local i = 0
+      while n and i < 5000 do
+        i = i + 1
+        lines[#lines + 1] = string.rep("  ", depth) .. desc(n)
+        local maxdepth = tonumber(os.getenv("RTEX_REFLOW_DUMP_DEPTH") or "2")
+        if (n.id == HLIST or n.id == node.id("vlist")) and depth < maxdepth then walk(n.head, depth + 1) end
+        n = n.next
+      end
+    end
+    walk(box.head, 0)
+    local f = io.open(os.getenv("RTEX_REFLOW_ITEMS") or "reflow-items.txt", "w")
+    if f then
+      f:write("page " .. pages .. ", " .. #lines .. " lines\n")
+      if os.getenv("RTEX_REFLOW_DUMP_HEAD") == "1" then
+        for k = 1, math.min(19, #lines) do f:write(lines[k], "\n") end
+      else
+        local from = math.max(1, #lines - 19)
+        for k = from, #lines do f:write(lines[k], "\n") end
+      end
+      f:close()
+    end
+  end
   if os.getenv("RTEX_REFLOW_DUMP") and pages == 1 then
     local lines = {}
     dump_items(box.head, 0, lines, 400)
@@ -192,6 +255,7 @@ end
 
 local function reset()
   cur, pages, collected, collecting = 0, 0, {}, true
+  ship_times = nil
   R.prev_ignore, R.prev_depth = true, 0
 end
 
@@ -255,13 +319,16 @@ end
 -- the row index) plus the vertical parameters it was typeset with. This is what the engine keeps per
 -- unit after a compile (see `finish_body` in rtex-serve.lua).
 function R.entry_from_box(box, key, params, parskip)
-  local lines = {}
+  local lines, pen = {}, {}
   local n = box.head
   while n do
     if n.id == HLIST then
       local c = node.copy_list(n)
       c.next = nil
       lines[#lines + 1] = c
+      -- the penalty that follows this line, if the document had one
+      local after = n.next
+      if after and after.id == PENALTY then pen[#lines] = after.value end
     end
     n = n.next
   end
@@ -269,7 +336,24 @@ function R.entry_from_box(box, key, params, parskip)
     node.set_attribute(lines[k], R.attr_unit, key)
     node.set_attribute(lines[k], R.attr_row, k)
   end
-  return { key = key, kind = "vbox", lines = lines, params = params, parskip = parskip }
+  return { key = key, kind = "vbox", lines = lines, pen = pen, params = params, parskip = parskip }
+end
+
+-- Cache a unit as its whole box: `\unvbox` puts it back with the glue TeX computed inside it.
+function R.entry_from_unitbox(box, key, params, parskip)
+  local b = node.copy_list(box)
+  -- the page walk reads the unit and row back from the lines' attributes, and `\unvbox` keeps
+  -- them, so they have to be stamped here (as `entry_from_box` does for the per-line cache)
+  local row, n = 0, b.head
+  while n do
+    if n.id == HLIST then
+      row = row + 1
+      node.set_attribute(n, R.attr_unit, key)
+      node.set_attribute(n, R.attr_row, row)
+    end
+    n = n.next
+  end
+  return { key = key, kind = "ubox", box = b, params = params, parskip = parskip }
 end
 
 -- Hand unit i's k-th line to TeX as a copy, so that `\box` in the program goes through TeX's own
@@ -311,6 +395,7 @@ end
 function R.next_unit(i)
   local u = units[i]
   if not u then return end
+  local t_a = tod()
   local c = node.copy_list(u.box)
   if os.getenv("RTEX_INSERT_NOCOPY") == "1" and u.kind == "insert" then c = u.box end
   tex.box[2] = c
@@ -320,8 +405,8 @@ function R.next_unit(i)
       tostring(tex.box[2] and tex.box[2].height), tostring(tex.box[2] and tex.box[2].depth),
       tostring(tex.box[2] and tex.box[2].head ~= nil)))
   end
-  -- float and insert material is a box handed to TeX as it is: no glue of ours
-  if u.kind == "float" or u.kind == "insert" then return end
+  -- float, insert and whole-unit boxes are handed to TeX as they are: no glue of ours
+  if u.kind == "float" or u.kind == "insert" or u.kind == "ubox" then return end
   -- the depth of the box's last line: what \par leaves in \prevdepth, and what decides the glue
   -- before the next contribution
   local first = c.head
@@ -423,9 +508,29 @@ local function line_tokens(u, i)
   -- them between units (\small, \setlength{\parskip}, a list environment).
   if u.params and os.getenv("RTEX_PARAM_APPLY") ~= "0" then parts[#parts + 1] = u.params end
   for k = 1, #u.lines do
+    -- The penalty the document had between line k-1 and line k, cached with the lines: TeX's
+    -- paragraph builder puts `\interlinepenalty` there, plus the club/widow penalties of the first
+    -- and last gap, and LaTeX changes those around headings (`\@afterheading` sets
+    -- `\clubpenalty\@M`). Re-applying today's globals is not the same document (measured: a page
+    -- break moved by a line); the cached value is.
     local lead = (k == 1) and "" or "\\par"
-    if R.fn_line and os.getenv("RTEX_REFLOW_DIRECTLUA") ~= "1" then
-      parts[#parts + 1] = lead .. "\\luafunction" .. R.fn_line .. " \\box2"
+    if k > 1 and u.pen and u.pen[k - 1] then
+      lead = lead .. "\\penalty" .. u.pen[k - 1]
+    end
+    local probe = os.getenv("RTEX_REFLOW_PROBE")
+    if probe == "empty" then
+      parts[#parts + 1] = lead .. "\\hbox{}"
+    elseif probe == "box" then
+      parts[#parts + 1] = lead .. "\\luafunction" .. R.fn_probe .. " \\box2"
+    elseif probe == "skip" then
+      parts[#parts + 1] = lead .. "\\vskip1sp"
+    elseif R.fn_line and os.getenv("RTEX_REFLOW_DIRECTLUA") ~= "1" then
+      local msg = ""
+      if os.getenv("RTEX_REFLOW_PROBE") and i == 1 and k == 1 then
+        msg = "\\message{L1: total=\\the\\pagetotal goal=\\the\\pagegoal prev=\\the\\prevdepth}"
+      end
+      parts[#parts + 1] = lead .. "\\luafunction" .. R.fn_line ..
+        ((os.getenv("RTEX_REFLOW_TEXCOPY") == "1") and " \\copy2" or " \\box2") .. msg
     else
       parts[#parts + 1] = string.format(lead .. "\\directlua{R_reflow_line(%d,%d)}\\box2", i, k)
     end
@@ -434,6 +539,14 @@ local function line_tokens(u, i)
 end
 
 local function contribution(u, i, next_parskip)
+  if u.kind == "ubox" then
+    -- The unit's own vbox, as TeX built it: its interline glue is inside, so `\unvbox` puts the
+    -- paragraph back exactly and the page builder may still break inside it. One append per unit
+    -- instead of one per line (a box append costs ~0.5 µs per node, so this is ~7x cheaper).
+    local params = ""
+    if u.params and os.getenv("RTEX_PARAM_APPLY") ~= "0" then params = u.params .. " " end
+    return params .. string.format("\\directlua{R_reflow_box(%d)}\\unvbox2", i)
+  end
   if u.kind == "float" then
     -- A float's content box inside the environment that produced it: LaTeX's own float machinery
     -- (\@xfloat, \@cflt, \@deferlist) applies the placement spec and queues it.
@@ -472,7 +585,20 @@ local function contribution(u, i, next_parskip)
   -- The \parskip in the gap is the one in force where the *next* unit starts: a \setlength
   -- between two paragraphs shows up there (measured), and it is emitted once, here, with no
   -- leading glue of its own.
+  if os.getenv("RTEX_REFLOW_UNIT_TRACE") == "1" then
+    out(string.format("unit %s: parskip=%s params=%s lines=%d", tostring(u.key), tostring(u.parskip),
+      tostring(u.params and u.params:sub(1, 40)), u.lines and #u.lines or -1))
+  end
   local tail = " \\penalty\\interlinepenalty"
+  if os.getenv("RTEX_REFLOW_TAIL_PEN") then
+    tail = " \\penalty" .. os.getenv("RTEX_REFLOW_TAIL_PEN")
+  end
+  if os.getenv("RTEX_REFLOW_SKIP_FIRST") == "1" then
+    -- the other order: the \parskip glue first, then the penalty (TeX's own list has the glue
+    -- before the penalty, so a break lands differently)
+    local g = next_parskip and ("\\vskip" .. next_parskip) or "\\vskip\\parskip"
+    return line_tokens(u, i) .. " " .. g .. " \\penalty\\interlinepenalty"
+  end
   if next_parskip then
     -- the \parskip glue in the gap, as a literal dimension: a \setlength between two paragraphs
     -- shows up with the value in force where the *next* one starts (measured on TeX's own list)
@@ -480,7 +606,11 @@ local function contribution(u, i, next_parskip)
   else
     tail = tail .. " \\vskip\\parskip"
   end
-  return line_tokens(u, i) .. tail
+  local probe = ""
+  if os.getenv("RTEX_REFLOW_PROBE") and i == 1 then
+    probe = "\\message{AFTER1: total=\\the\\pagetotal goal=\\the\\pagegoal prev=\\the\\prevdepth}"
+  end
+  return line_tokens(u, i) .. probe .. tail
 end
 
 -- The program: from page 1, every contribution in order, the document's own output routine deciding
@@ -505,7 +635,10 @@ local function program(list, vsize, done_fn, count)
     -- already started, and an insert then contributes nothing (measured: 541.40 pt before and after).
     -- \vsize, and \pagetotal back to zero: in the engine the page may still hold material from
     -- earlier compiles. \pagegoal is deliberately NOT set — forcing it stops TeX accounting inserts.
-    string.format("\\vsize=%dsp\\relax \\pagetotal=0pt", vsize),
+    -- `\prevdepth` at a page start is "ignore", which is what makes the first line take
+    -- `\topskip` glue instead of an interline one; left over from the last compile it does not.
+    string.format("\\vsize=%dsp\\relax \\prevdepth=-1000pt \\pagegoal=\\maxdimen %s \\pagetotal=0pt", vsize,
+      os.getenv("RTEX_PAGEGOAL_VSIZE") == "1" and "\\pagegoal=\\vsize" or "\\pagegoal=\\maxdimen"),
     -- LaTeX keeps the column height and the margin-note state in its own registers; a page that is
     -- about to be built from scratch starts with all of them at their page-top values
     (os.getenv("RTEX_NO_LATEX_REGS") == "1") and "" or
@@ -528,6 +661,62 @@ local function program(list, vsize, done_fn, count)
   if os.getenv("RTEX_REFLOW_DIAG") == "1" then
     parts[#parts + 1] = "\\message{RF-START: goal=\\the\\pagegoal total=\\the\\pagetotal vsize=\\the\\vsize}"
   end
+  if os.getenv("RTEX_REFLOW_COPY_PROBE") then
+    local n = tonumber(os.getenv("RTEX_REFLOW_COPY_PROBE")) or 1000
+    local u = list[1]
+    local line = u and u.lines and u.lines[1]
+    if line then
+      local t = tod()
+      for i = 1, n do
+        local c = node.copy_list(line)
+        c.next = nil
+      end
+      out(string.format("copy probe: %d copies in %.2f ms (%.1f us each)", n, (tod() - t) * 1000,
+        (tod() - t) * 1e6 / n))
+    end
+  end
+  local probe_n = tonumber(os.getenv("RTEX_REFLOW_PROBE_N") or "")
+  if probe_n then
+    local kind = os.getenv("RTEX_REFLOW_PROBE") or "empty"
+    local one = (kind == "box") and ("\\luafunction" .. R.fn_probe .. " \\box2")
+      or (kind == "skip") and "\\vskip1sp" or "\\hbox{}"
+    local t = {}
+    for i = 1, probe_n do t[i] = one end
+    parts[#parts + 1] = table.concat(t, " ")
+  end
+  -- A reflow only needs where the rows land, not the pages themselves. LaTeX's output routine is
+  -- left alone (`\@makecol`, `\@startcolumn`, floats and footnotes all as usual); only the step
+  -- that writes the page — `\@outputpage` — is replaced by one that hands the column to Lua. That is
+  -- the difference between ~4 ms a page (a real PDF page) and ~0.3 ms (page building only).
+  if os.getenv("RTEX_REFLOW_TRACE_MAKECOL") == "1" and os.getenv("RTEX_REFLOW_CHEAPSHIP") ~= "1" then
+    parts[#parts + 1] = "\\global\\let\\rtexreflowmakecol=\\@makecol"
+    parts[#parts + 1] = "\\global\\def\\@makecol{\\rtexreflowmakecol\\directlua{R_reflow_madecol()}}"
+  end
+  -- does the output routine fire at all? wraps it, counting the calls and leaving it as it was
+  if os.getenv("RTEX_REFLOW_TRACE_OUTPUT") == "1" then
+    parts[#parts + 1] = "\\global\\rtexreflowout=\\expandafter{\\the\\output}"
+    parts[#parts + 1] = "\\global\\output={\\directlua{R_reflow_outcall()}\\the\\rtexreflowout}"
+  end
+  -- on by default: a reflow's pages are throwaway (`RTEX_REFLOW_CHEAPSHIP=0` turns it off)
+  local cheap_ship = os.getenv("RTEX_REFLOW_CHEAPSHIP") ~= "0"
+  if cheap_ship then
+    -- The rows of the cheap routine are read from the column box, the document's own page box also
+    -- carries the top margin, the running head and its separation: the same offset has to be added
+    -- (measured: 16 + 12 + 25 = 53 pt on the test document, exactly the gap)
+    parts[#parts + 1] = "\\ifdefined\\@outputpage\\directlua{R_reflow_extra_top(" ..
+      "\\number\\dimexpr\\topmargin+\\headheight+\\headsep\\relax)}\\fi"
+    parts[#parts + 1] = "\\global\\let\\rtexreflowoutputpage=\\@outputpage"
+    parts[#parts + 1] = "\\global\\def\\@outputpage{\\global\\setbox\\" .. PAGEBOX ..
+      "=\\box\\@outputbox \\directlua{R_reflow_page(\\number\\" .. PAGEBOX .. ")}}"
+    parts[#parts + 1] = "\\global\\let\\rtexreflowmakecol=\\@makecol"
+    parts[#parts + 1] = "\\global\\def\\@makecol{\\rtexreflowmakecol\\directlua{R_reflow_madecol()}}"
+    if os.getenv("RTEX_REFLOW_SHIP_TRACE") == "1" then
+      parts[#parts + 1] = "\\message{OUTPAGE: \\meaning\\@outputpage}"
+    end
+  end
+  if os.getenv("RTEX_REFLOW_PROBE") then
+    parts[#parts + 1] = "\\message{PRE: total=\\the\\pagetotal goal=\\the\\pagegoal prev=\\the\\prevdepth}"
+  end
   local limit = tonumber(os.getenv("RTEX_REFLOW_UNITS") or "") or #list
   if limit > #list then limit = #list end
   for i = 1, limit do
@@ -536,9 +725,27 @@ local function program(list, vsize, done_fn, count)
   end
   -- the replay is done when the material is in the list; `\clearpage` below ships it, which is a
   -- different cost (LaTeX's output routine and the PDF writer, per page)
+  if os.getenv("RTEX_REFLOW_PROBE") then
+    parts[#parts + 1] = "\\message{AFTER-REPLAY: deadcycles=\\the\\deadcycles total=\\the\\pagetotal goal=\\the\\pagegoal}"
+  end
+  -- A reflow only needs where the rows land, not the pages themselves: with a cheap output routine
+  -- the column is made as usual (floats, footnotes) but nothing is written to the PDF, which is what
+  -- costs ~4 ms a page in a real document against ~0.3 ms of page building.
   parts[#parts + 1] = (R.fn_mark and os.getenv("RTEX_REFLOW_DIRECTLUA") ~= "1")
     and ("\\luafunction" .. R.fn_mark .. " ") or "\\directlua{R_reflow_mark()}"
   parts[#parts + 1] = "\\clearpage"
+  -- on by default: a reflow's pages are throwaway (`RTEX_REFLOW_CHEAPSHIP=0` turns it off)
+  local cheap_ship = os.getenv("RTEX_REFLOW_CHEAPSHIP") ~= "0"
+  if cheap_ship then
+    parts[#parts + 1] = "\\global\\let\\@outputpage=\\rtexreflowoutputpage"
+    -- `\@makecol` too: left wrapped, the next reflow's `\let` would capture the wrapper and the
+    -- output routine would call itself (input stack overflow)
+    parts[#parts + 1] = "\\global\\let\\@makecol=\\rtexreflowmakecol"
+    -- the page state the cheap routine leaves behind, back to a fresh page
+    parts[#parts + 1] = "\\global\\@colht=\\textheight \\global\\@colroom=\\textheight " ..
+      "\\global\\pagetotal=0pt \\global\\pagegoal=\\maxdimen \\global\\deadcycles=0 " ..
+      "\\global\\vsize=\\textheight"
+  end
   parts[#parts + 1] = "\\global\\c@page=\\" .. LOOPCOUNT
   parts[#parts + 1] = (R.fn_done and os.getenv("RTEX_REFLOW_DIRECTLUA") ~= "1")
     and ("\\luafunction" .. R.fn_done .. " ") or ("\\directlua{" .. done_fn .. "()}")
@@ -570,7 +777,13 @@ function R.reflow(entries, opts)
   _G.R_insert_line = R.insert_line
   _G.R_reflow_done = function() R.done() end
   _G.R_reflow_mark = R.mark_time
+  _G.R_reflow_page = R.page
+  _G.R_reflow_madecol = R.madecol
+  _G.R_reflow_outcall = R.outcall
+  _G.R_reflow_extra_top = R.extra_top
   R.slots()
+  if os.getenv("RTEX_REFLOW_SHIP_TRACE") == "1" then ship_times = {} end
+  if os.getenv("RTEX_REFLOW_GCSTOP") == "1" then collectgarbage("stop") end
   queue, qhead, qcalls = {}, 1, 0
   for i = 1, #entries do
     local e = entries[i]
@@ -578,12 +791,25 @@ function R.reflow(entries, opts)
       for k = 1, #e.lines do queue[#queue + 1] = { u = i, k = k } end
     end
   end
+  if os.getenv("RTEX_REFLOW_DIAG") == "1" then
+    out(string.format("reflow dims: vsize=%s textheight=%s baselineskip=%s topskip=%s colht=%s",
+      tostring(tex.dimen.vsize), tostring(tex.dimen.textheight),
+      tostring(tex.skip.baselineskip and tex.skip.baselineskip.width),
+      tostring(tex.skip.topskip and tex.skip.topskip.width), tostring(tex.dimen["@colht"])))
+  end
   local vsize = opts.vsize or tex.dimen.textheight or tex.dimen.vsize
   if os.getenv("RTEX_REFLOW_DUMP") then
     out("mode before program: " .. tostring(status and status.mode) ..
       " nest=" .. tostring(tex.nest and tex.nest.ptr))
   end
   local prog = program(entries, vsize, "R_reflow_done", 0)
+  if os.getenv("RTEX_REFLOW_PROBE") then
+    prog = "\\message{PROBE tracing online=\\the\\tracingonline commands=\\the\\tracingcommands " ..
+      "everyhbox=\\meaning\\everyhbox everyvbox=\\meaning\\everyvbox " ..
+      "nodemem=" .. tostring(status.node_mem_usage) .. " save=" .. tostring(status.save_size) ..
+      " cs=" .. tostring(status.cs_count) .. " group=" .. tostring(tex.currentgrouplevel) ..
+      " nest=" .. tostring(tex.nest.ptr) .. "}" .. "\n" .. prog
+  end
   local out_path = os.getenv("RTEX_REFLOW_PROGRAM_OUT")
   if out_path then
     local f = io.open(out_path, "w")
@@ -612,6 +838,8 @@ function R.reflow(entries, opts)
 end
 
 function R.result()
+  local extra = ((page_calls or 0) > 0) and (R.extra or 0) or 0
+  R.top = (R.top or 0) + extra
   local per_unit, rows = {}, 0
   for the, list in pairs(collected) do
     if R.top ~= 0 or R.left ~= 0 then
@@ -649,9 +877,15 @@ function R.cursor()
   local n = u and u.lines and u.lines[e.k]
   if not n then return end
   local t_a = tod()
-  local c = node.copy_list(n)
-  c.next = nil
-  tex.box[2] = c
+  if os.getenv("RTEX_REFLOW_TEXCOPY") == "1" then
+    -- hand the cached box over as it is and let TeX copy it (`\copy2`): the copy is C-side, no Lua
+    -- node allocation, and the cache stays intact
+    tex.box[2] = n
+  else
+    local c = node.copy_list(n)
+    c.next = nil
+    tex.box[2] = c
+  end
   t_copy = (t_copy or 0) + (tod() - t_a)
 end
 
@@ -670,12 +904,72 @@ function R.slots()
     return max
   end
   R.fn_line = slot(function() R.cursor() end)
+  -- probe: always the same cached line, to price `\box2` apart from the rest of the replay
+  R.fn_probe = slot(function()
+    local u = units and units[1]
+    local n = u and u.lines and u.lines[1]
+    if not n then return end
+    local c = node.copy_list(n)
+    c.next = nil
+    tex.box[2] = c
+  end)
   R.fn_mark = slot(function() R.mark_time() end)
   R.fn_done = slot(function() R.done() end)
 end
 
 -- Called by the program just before `\clearpage`: from here on the time is shipping, not replaying.
-function R.mark_time() t_mark = tod() end
+-- Timestamps of every shipout during a reflow: the gaps say where the time went (page building
+-- between shipouts vs the output routine itself).
+function R.ship_report()
+  if not ship_times or #ship_times == 0 then
+    return string.format("no shipouts (output %d, makecol %d)", out_calls or 0, madecol_calls or 0)
+  end
+  local first = ship_times[1]
+  local parts = {}
+  local prev = first
+  for i, t in ipairs(ship_times) do
+    parts[#parts + 1] = string.format("%.1f", (t - prev) * 1000)
+    prev = t
+  end
+  return string.format("%d pages, output %d, makecol %d, first at %.1f ms, gaps: %s", #ship_times,
+    out_calls or 0, madecol_calls or 0,
+    (first - (t0 or first)) * 1000, table.concat(parts, " "))
+end
+
+-- The cheap output routine's page: collected here instead of from `pre_shipout_filter`, because the
+-- page is never shipped.
+function R.madecol() madecol_calls = (madecol_calls or 0) + 1 end
+
+-- the offset between the column box the cheap routine hands over and the page box it stands for
+-- Only applied when the cheap routine actually ran (`R.page` was called): a document that installs
+-- its own output routine (the bench does) never calls `\@outputpage`, and adding the offset there
+-- would shift rows that are already in the page frame.
+function R.extra_top(v) R.extra = v or 0 end
+
+function R.outcall()
+  out_calls = (out_calls or 0) + 1
+end
+
+-- `idx` comes from TeX (`\number\rtexreflowpage`): the name is a chardef to the register number,
+-- so `token.create(...).index` is the control sequence's index, not the box's.
+function R.page(idx)
+  page_calls = (page_calls or 0) + 1
+  if not idx then return end
+  local box = tex.box[idx]
+  if not box then return end
+  R.collect_page(box)
+  tex.box[idx] = nil
+  if os.getenv("RTEX_REFLOW_SHIP_TRACE") == "1" then
+    out(string.format("cheap page: box=%s rows=%d pages=%d", tostring(box ~= nil), #(collected[1] or {}), pages))
+  end
+end
+
+function R.mark_time()
+  t_mark = tod()
+  if os.getenv("RTEX_REFLOW_PROBE") then
+
+  end
+end
 
 -- Time spent inside `next_line` (the node copy), so the replay's cost can be split between the Lua
 -- side and TeX appending the boxes.
@@ -688,8 +982,13 @@ end
 
 function R.busy_state() return R.busy == true end
 
+-- A program that fails never reaches `R.done`, so the flag has to be cleared by the caller too:
+-- otherwise every later reflow answers "a reflow is already running".
+function R.clear_busy() R.busy = false end
+
 function R.done()
   R.busy = false
+  if os.getenv("RTEX_REFLOW_GCSTOP") == "1" then collectgarbage("restart") end
   if R.program_path then
     os.remove(R.program_path)
     R.program_path = nil

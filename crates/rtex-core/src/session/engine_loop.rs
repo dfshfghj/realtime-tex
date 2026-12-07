@@ -72,11 +72,15 @@ impl EngineLoop {
                 }
                 return;
             }
-            if self.run_reflow_jobs() {
+            let wanted_gen = self.s.engine_generation.load(Ordering::SeqCst);
+            // a compile in flight is read first: its result is the next frame on the channel, and a
+            // reflow request answered before it would be read as that result (protocol desync)
+            if self.collect_inflight(wanted_gen) {
                 continue;
             }
-            let wanted_gen = self.s.engine_generation.load(Ordering::SeqCst);
-            if self.collect_inflight(wanted_gen) {
+            // nothing is in flight now, so a reflow can talk to the server without its answer
+            // being confused with a compile's
+            if self.run_reflow_jobs() {
                 continue;
             }
             if self.refresh_bibliography(wanted_gen) {
@@ -246,7 +250,7 @@ impl EngineLoop {
         link.next_req += 1;
         let t0 = Instant::now();
         let srv = self.server.as_mut().unwrap();
-        match srv.send_compile(req_id, req.seq, &req.source, &req.pics) {
+        match srv.send_compile(req_id, req.seq, &req.source, &req.pics, req.warmup) {
             Ok(()) => {
                 link.inflight = Some(InFlight { req, t0 });
             }

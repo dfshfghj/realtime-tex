@@ -226,15 +226,15 @@ pub fn gates(report: &mut BenchReport) {
             gates.push(Gate {
                 name: format!("reflow cost per page ({})", b.project),
                 value: per_page,
-                limit: 8.0 * h,
-                pass: per_page <= 8.0 * h,
+                limit: 4.0 * h,
+                pass: per_page <= 4.0 * h,
                 note: format!("{:.2} ms over {} pages", b.reflow_ms.median, b.pages),
             });
             gates.push(Gate {
-                name: format!("reflow is at least 3x cheaper than the pass ({})", b.project),
+                name: format!("reflow is at least 6x cheaper than the pass ({})", b.project),
                 value: b.share_of_pass,
-                limit: 0.33,
-                pass: b.share_of_pass <= 0.33,
+                limit: 0.15,
+                pass: b.share_of_pass <= 0.15,
                 note: format!("{:.0} ms vs {:.0} ms", b.reflow_ms.median, b.pass_ms),
             });
         }

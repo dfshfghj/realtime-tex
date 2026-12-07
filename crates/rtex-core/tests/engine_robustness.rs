@@ -273,7 +273,7 @@ fn a_large_result_is_drained_while_the_host_is_not_reading() {
     let words = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor ";
     let source = words.repeat(150);
     let req = s.next_req_id();
-    s.send_compile(req, seq, &source, "").unwrap();
+    s.send_compile(req, seq, &source, "", false).unwrap();
     std::thread::sleep(Duration::from_secs(2));
     let trace = std::fs::read_to_string(serve.join("rtex-serve-g1.trace")).unwrap();
     assert!(

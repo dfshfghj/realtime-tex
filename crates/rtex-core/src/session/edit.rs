@@ -245,7 +245,7 @@ impl Session {
         if direct {
             let req_id = link.next_req;
             link.next_req += 1;
-            let frame = FastServer::encode_compile(req_id, req.seq, &req.source, &req.pics);
+            let frame = FastServer::encode_compile(req_id, req.seq, &req.source, &req.pics, req.warmup);
             let t0 = Instant::now();
             use std::io::Write;
             if link.writer.as_mut().unwrap().write_all(&frame).is_ok() {

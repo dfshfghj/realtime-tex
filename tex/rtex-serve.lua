@@ -193,7 +193,7 @@ function S.pic_write()
 end
 function S.pic_end() end
 
-function S.begin_compile(req_id, ctx_id, source, pics)
+function S.begin_compile(req_id, ctx_id, source, pics, warm)
   local ctx = S.contexts[ctx_id]
   if not ctx then
     send_error_result(req_id, ctx_id, "unknown context " .. tostring(ctx_id))
@@ -229,6 +229,9 @@ function S.begin_compile(req_id, ctx_id, source, pics)
     end
   end
   S.current = { req = req_id, ctx_id = ctx_id, ctx = ctx, font_changed = font_changed, t0 = 0,
+                -- a warm-up compile exercises fonts with text the document does not contain: its box
+                -- must never be cached (a reflow would replay that text)
+                warm = warm and true or false,
                 t_read = S.t_read, t_decoded = S.t_decoded, names = cs_names(source),
                 lines = lines, pics_by_line = pics_by_line, pics_seen = 0, pics_used = 0 }
   S.current.meanings = meanings_of(S.current.names)
@@ -404,7 +407,7 @@ finish_body = function(cur)
   local box = tex.box[S.boxnum]
   -- keep the unit's box for a later reflow: its lines, stamped, plus the vertical parameters it
   -- was typeset with (a reflow replays those instead of freezing any spacing)
-  if box and S.boxes then
+  if box and S.boxes and not (cur and cur.warm) then
     -- `tex.skip.<name>` hands back the glue_spec node, so the values come from its fields
     local bs, ps = tex.skip.baselineskip, tex.skip.parskip
     local ls, ts = tex.skip.lineskip, tex.skip.topskip
@@ -414,7 +417,13 @@ finish_body = function(cur)
       bs.width, bs.stretch, bs.shrink, ps.width, ps.stretch, ps.shrink,
       (ls and ls.width or 0), tex.dimen.lineskiplimit, (ts and ts.width or 0))
     local parskip = format("%dsp plus %dsp minus %dsp", ps.width, ps.stretch, ps.shrink)
-    S.boxes[cur.ctx_id] = reflow.entry_from_box(box, cur.ctx_id, params, parskip)
+    -- RTEX_REFLOW_UNITBOX=1 caches the unit's whole vbox (its interline glue included) and the
+    -- reflow puts it back with `\unvbox`: one append per unit instead of one per line
+    if os.getenv("RTEX_REFLOW_UNITBOX") == "1" then
+      S.boxes[cur.ctx_id] = reflow.entry_from_unitbox(box, cur.ctx_id, params, parskip)
+    else
+      S.boxes[cur.ctx_id] = reflow.entry_from_box(box, cur.ctx_id, params, parskip)
+    end
   end
   local bytes, nlines, nglyphs, bw, bh, bd, flags = "", 0, 0, 0, 0, 0, nil
   if box then
@@ -490,13 +499,14 @@ function S.reflow(req)
       texio.write_nl("term and log", string.format(
         "reflow: replay %.2f ms (copy %.2f ms), ship %.2f ms, %d pages, %d rows; %s",
         r.replay_ms or 0, reflow.copy_ms(), r.ship_ms or 0, r.page_count, r.rows,
-        reflow.queue_state()))
+        reflow.queue_state() .. " | " .. reflow.ship_report()))
       send{ op = "reflow_result", req = req.id, status = "ok", pages = r.page_count,
             rows = r.rows, ms = r.ms, placements = lists,
             replayed = replayed, total = #(req.keys or {}) }
     end })
   end, debug.traceback)
   if not ok then
+    reflow.clear_busy()
     send{ op = "reflow_result", req = req.id, status = "error", message = tostring(err) }
   end
 end
@@ -514,7 +524,7 @@ function S.dispatch(req)
     install_context(req.id, req.ctx)
     send{ op = "ok", id = req.id }
   elseif req.op == "compile" then
-    S.begin_compile(req.req, req.ctx, req.source or "")
+    S.begin_compile(req.req, req.ctx, req.source or "", nil, req.warm)
   elseif req.op == "labels" then
     -- \newlabel / \bibcite definitions from the last pass's aux: \r@name, \b@key
     local n = 0
@@ -681,7 +691,7 @@ function S.step()
   if not line then log("stdin closed"); S.stop(); return end
   local c = line:byte(1)
   if c == 67 then -- 'C': compile frame
-    local req_id, ctx_id, len, plen = line:match("^C (%d+) (%-?%d+) (%d+) ?(%d*)$")
+    local req_id, ctx_id, len, plen, warm = line:match("^C (%d+) (%-?%d+) (%d+) ?(%d*) ?(w?)$")
     if not req_id then
       send{ op = "error", message = "bad compile frame: " .. line }
       return
@@ -699,7 +709,7 @@ function S.step()
       if ok and type(v) == "table" then pics = v end
     end
     S.t_decoded = gettime()
-    local hok, herr = xpcall(S.begin_compile, debug.traceback, tonumber(req_id), tonumber(ctx_id), source, pics)
+    local hok, herr = xpcall(S.begin_compile, debug.traceback, tonumber(req_id), tonumber(ctx_id), source, pics, warm == "w")
     if not hok then
       log("handler error: " .. tostring(herr))
       if trace_file then trace("internal error req " .. tostring(req_id) .. " in begin_compile: " .. tostring(herr)) end

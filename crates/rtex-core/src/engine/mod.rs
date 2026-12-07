@@ -342,13 +342,14 @@ impl FastServer {
     /// Encode a compile request frame: `C <req> <ctx> <len>\n` followed by the raw source.
     /// `pics`: picture cache entries for the source's picture environments, in order, as a
     /// JSON array (empty string: none). They follow the source in the frame.
-    pub fn encode_compile(req: i64, ctx: i64, source: &str, pics: &str) -> Vec<u8> {
+    pub fn encode_compile(req: i64, ctx: i64, source: &str, pics: &str, warm: bool) -> Vec<u8> {
         let mut v = Vec::with_capacity(source.len() + pics.len() + 40);
+        let flag = if warm { " w" } else { "" };
         if pics.is_empty() {
-            v.extend_from_slice(format!("C {req} {ctx} {}\n", source.len()).as_bytes());
+            v.extend_from_slice(format!("C {req} {ctx} {}{flag}\n", source.len()).as_bytes());
         } else {
             v.extend_from_slice(
-                format!("C {req} {ctx} {} {}\n", source.len(), pics.len()).as_bytes(),
+                format!("C {req} {ctx} {} {}{flag}\n", source.len(), pics.len()).as_bytes(),
             );
         }
         v.extend_from_slice(source.as_bytes());
@@ -370,8 +371,8 @@ impl FastServer {
     }
 
     /// Submit a compile without waiting; the result is read with `recv`.
-    pub fn send_compile(&mut self, req: i64, ctx: i64, source: &str, pics: &str) -> Result<()> {
-        let frame = Self::encode_compile(req, ctx, source, pics);
+    pub fn send_compile(&mut self, req: i64, ctx: i64, source: &str, pics: &str, warm: bool) -> Result<()> {
+        let frame = Self::encode_compile(req, ctx, source, pics, warm);
         self.stdin.write_all(&frame)?;
         Ok(())
     }
@@ -407,7 +408,7 @@ impl FastServer {
     ) -> Result<(CompileResult, RoundTrip)> {
         let req = self.next_req_id();
         let t0 = Instant::now();
-        self.send_compile(req, ctx, source, pics)?;
+        self.send_compile(req, ctx, source, pics, false)?;
         let t_sent = t0.elapsed();
         self.wait_readable(self.timeout)?;
         let t_ready = t0.elapsed();

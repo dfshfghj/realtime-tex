@@ -46,6 +46,7 @@ use live::*;
 use pass_standby::*;
 use passes::*;
 use state::*;
+pub use state::{ReflowOutcome, ReflowRow};
 
 pub struct Session {
     shared: Arc<Shared>,
