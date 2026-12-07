@@ -46,6 +46,9 @@ pub struct ReflowResult {
     /// The replay covered every unit of the layout. Without that the pagination cannot match: the
     /// units left out take their vertical space with them, so `equal` says nothing.
     pub covered: bool,
+    /// Edit → `ReflowPlaced`, for an edit that *adds a line* (the case the policy exists for; the
+    /// per-unit edits above keep the line count, so they never trigger it).
+    pub growth_ms: Option<f64>,
 }
 
 /// One edit, timed and waited for: the unit's update carries the placement the reflow must match.
@@ -77,6 +80,9 @@ pub fn reflow(
     result.units = units;
     for d in &result.mismatch_detail {
         println!("    {d}");
+    }
+    if let Some(g) = result.growth_ms {
+        println!("    line-adding edit → ReflowPlaced in {g:.1} ms");
     }
     println!(
         "  {name:20} {}/{} units replayed, {} pages: reflow median {:.2} ms (engine {:.2} ms; {:.3} ms/unit, {:.1} % of a {:.0} ms pass); equal {}",
@@ -189,12 +195,52 @@ fn run_once(
             tex_us: timing.tex_us as f64,
         });
     }
+    let mut growth_ms: Option<f64> = None;
     if lives.is_empty() {
         session.close();
         bail!("no unit was compiled live");
     }
     // A pass over the final document: the live fragments were recorded while the document was
     // still being edited (each edit moves what follows), so they are not the reference. The pass is.
+    // An edit that adds a line, so the units below it move: this is the edit the reflow exists for,
+    // and the time from it to `ReflowPlaced` is what a person would wait for.
+    {
+        let doc = session.document_text("main.tex").unwrap_or_default();
+        let spans = session.spans("main.tex");
+        if let Some(sp) = spans.get(spans.len() / 2) {
+            if let Some(off) = doc[sp.range.clone()].find(' ') {
+                let at = sp.range.start + off;
+                let filler = " one two three four five six seven eight nine ten eleven twelve \
+                              thirteen fourteen fifteen sixteen";
+                let t0 = Instant::now();
+                if session
+                    .apply_edit(
+                        "main.tex",
+                        Edit {
+                            start_byte: at,
+                            end_byte: at,
+                            text: filler.into(),
+                        },
+                    )
+                    .map(|r| r.routed == "fast")
+                    .unwrap_or(false)
+                {
+                    let deadline = Instant::now() + Duration::from_secs(30);
+                    while Instant::now() < deadline {
+                        let evs = session.poll(Duration::from_millis(20));
+                        if evs
+                            .iter()
+                            .any(|e| matches!(e, Event::ReflowPlaced { placements, .. } if !placements.is_empty()))
+                        {
+                            growth_ms = Some(t0.elapsed().as_secs_f64() * 1e3);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // drain whatever the engine still owes for the edits: a result frame left in flight would be
     // read as the answer to the reflow request (it is the next frame on the channel)
     loop {
@@ -271,6 +317,7 @@ fn run_once(
     let mut equal = true;
     let mut mismatched = 0usize;
     let mut detail: Vec<String> = Vec::new();
+
     let mut pages = 0;
     let mut engine = 0.0f64;
     let mut re_rows: std::collections::BTreeMap<i64, usize> = std::collections::BTreeMap::new();
@@ -429,6 +476,7 @@ fn run_once(
         ms_per_unit: median / replayed as f64,
         share_of_pass: if wall_ms > 0 { median / wall_ms as f64 } else { 0.0 },
         equal,
+        growth_ms,
         mismatched,
         mismatch_detail: detail.clone(),
         covered,

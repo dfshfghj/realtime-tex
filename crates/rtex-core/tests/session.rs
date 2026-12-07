@@ -2180,3 +2180,121 @@ fn a_stale_result_is_reflowed_before_the_pass_lands() {
         .expect("the edited unit in the reflow's placements");
     assert!(edited.lines >= 2, "the paragraph grew: {} lines", edited.lines);
 }
+
+/// The case a reflow exists for: an edit that *adds a line*, so the units after it move down and the
+/// page break may move with them. The reflow must put every row where the pass puts it.
+#[test]
+fn a_grown_paragraph_reflows_where_the_pass_puts_it() {
+    let body = "The first paragraph of the reflow growth test, one line of text.\n\n\
+                The second paragraph of the reflow growth test, one line too.\n\n\
+                The third paragraph of the reflow growth test, one line as well.\n\n\
+                The fourth paragraph of the reflow growth test, one line again.\n\n";
+    let Some((s, _project)) = open_tfm("reflow-growth", body) else {
+        return;
+    };
+    let _ = wait_layout(&s);
+    // every unit needs a cached box: one small edit each (these do not add a line, so the
+    // pagination does not move and no reflow is asked for)
+    for needle in [
+        "The second paragraph",
+        "The third paragraph",
+        "The fourth paragraph",
+    ] {
+        let doc = s.document_text("main.tex").unwrap();
+        let sp = s
+            .spans("main.tex")
+            .into_iter()
+            .find(|sp| doc[sp.range.clone()].contains(needle))
+            .expect(needle);
+        let at = sp.range.start + doc[sp.range.clone()].find(' ').unwrap();
+        let r = s
+            .apply_edit(
+                "main.tex",
+                Edit {
+                    start_byte: at,
+                    end_byte: at,
+                    text: " y".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(r.routed, "fast", "{needle}: {:?}", r.reasons);
+        let _ = wait(&s, 30, |e| matches!(e, Event::ParagraphUpdate { .. }));
+    }
+    // now grow the first paragraph by a line: the units below must move
+    let doc = s.document_text("main.tex").unwrap();
+    let first = s
+        .spans("main.tex")
+        .into_iter()
+        .find(|sp| doc[sp.range.clone()].contains("The first paragraph"))
+        .expect("the first paragraph");
+    let pos = first.range.start + doc[first.range.clone()].find(' ').unwrap();
+    let filler = " one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
+    let r = s
+        .apply_edit(
+            "main.tex",
+            Edit {
+                start_byte: pos,
+                end_byte: pos,
+                text: filler.into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(r.routed, "fast", "{:?}", r.reasons);
+    // the reflow the policy asked for
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut reflowed = None;
+    while std::time::Instant::now() < deadline && reflowed.is_none() {
+        for ev in s.poll(Duration::from_millis(100)) {
+            if let Event::ReflowPlaced { placements, .. } = ev {
+                if !placements.is_empty() {
+                    reflowed = Some(placements);
+                    break;
+                }
+            }
+        }
+    }
+    let reflowed = reflowed.expect("a ReflowPlaced event");
+    let rows = |placements: &[rtex_core::session::ParagraphPlacement]| -> Vec<(i64, i64)> {
+        let mut out = Vec::new();
+        for p in placements {
+            for f in &p.fragments {
+                for (i, b) in f.baselines.iter().enumerate() {
+                    out.push((f.page, *b));
+                    let _ = i;
+                }
+            }
+        }
+        out
+    };
+    let from_reflow = rows(&reflowed);
+    assert!(from_reflow.len() >= 5, "the reflow placed {from_reflow:?}");
+    // the reflow has to agree with a pass over the same document
+    let rev = s.versions().source_revision;
+    session_drain(&s);
+    s.request_layout();
+    let mut from_pass = None;
+    for _ in 0..20 {
+        let (ev, others) = s.wait_for(Duration::from_secs(120), |e| {
+            matches!(e, Event::LayoutUpdate { versions, .. } if versions.source_revision >= rev)
+        });
+        for o in others {
+            s.requeue(o);
+        }
+        if let Some(Event::LayoutUpdate { placements, .. }) = ev {
+            from_pass = Some(rows(&placements));
+            break;
+        }
+    }
+    let from_pass = from_pass.expect("a pass over the edited document");
+    assert_eq!(from_reflow, from_pass, "reflow vs pass, page and baseline per row");
+}
+
+/// Drop every event the session still owes (a result or a layout queued before the next request).
+fn session_drain(s: &Session) {
+    loop {
+        let evs = s.poll(Duration::from_millis(300));
+        if evs.is_empty() {
+            return;
+        }
+    }
+}
