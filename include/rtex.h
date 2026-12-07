@@ -20,7 +20,11 @@ enum RtexEventKind {
     RTEX_EVENT_DIAGNOSTICS = 3,
     RTEX_EVENT_ENGINE_STATE = 4,
     RTEX_EVENT_BACKGROUND_SCHEDULED = 5,
-    RTEX_EVENT_PDF_EXPORTED = 6
+    RTEX_EVENT_PDF_EXPORTED = 6,
+    /* A reflow placed the document's rows: the current pagination comes from replaying the cached
+     * unit boxes, not from a pass (which follows and supersedes it). Carries `versions`,
+     * `placements` (one entry per unit, fragments as in LayoutUpdate), `pages_total`, `wall_ms`. */
+    RTEX_EVENT_REFLOW_PLACED = 7
 };
 
 const char *rtex_version(void);
