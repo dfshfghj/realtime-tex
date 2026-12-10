@@ -463,10 +463,15 @@ local function place_row(unit, par, line, x, y, w, h, d)
   return row
 end
 
--- pre_shipout_filter: `b` is the page box as shipped. Its display list goes to
--- <jobname>.rtex-page<n>.bin at once (binary page list, docs/display-list.md).
+-- The background runner reads page lists from one stream. Keep the byte boundaries so
+-- consumers can still read a single page on demand. Standalone captures use per-page files.
+local page_offsets = os.getenv("RTEX_CAPTURE_PAGE_STREAM") == "1" and { 0 } or nil
+local page_stream
+
+-- pre_shipout_filter: `b` is the page box as shipped.
 function C.shipout(b)
   C.page = C.page + 1
+  if page_offsets then page_offsets[C.page + 1] = page_offsets[C.page] end
   local attr = C.next_page_attr or ""
   C.next_page_attr = nil
   if not b then return end
@@ -489,9 +494,17 @@ function C.shipout(b)
       C.pic_bad[k.key] = true
     end
   end
-  local pf = assert(io.open(out_path(string.format("%s.rtex-page%d.bin", C.jobname, C.page)), "wb"))
-  pf:write(bytes)
-  pf:close()
+  if page_offsets then
+    if not page_stream then
+      page_stream = assert(io.open(out_path(C.jobname .. ".rtex-pages.bin"), "wb"))
+    end
+    assert(page_stream:write(bytes))
+    page_offsets[C.page + 1] = page_offsets[C.page] + #bytes
+  else
+    local pf = assert(io.open(out_path(string.format("%s.rtex-page%d.bin", C.jobname, C.page)), "wb"))
+    pf:write(bytes)
+    pf:close()
+  end
 end
 
 -- imakeidx's index commands (`makeindex -s style.ist main.idx`, `texindy ... main.idx`), one
@@ -509,6 +522,7 @@ end
 
 function C.finish()
   if C.cur then unit_close() end
+  if page_stream then assert(page_stream:close()) end
   local paras = {}
   for seq = 1, C.seq do
     local p = C.paras[seq]
@@ -523,7 +537,7 @@ function C.finish()
     pic_mismatch = C.pic_mismatch,
     engine = status.banner, luatex_version = status.luatex_version,
     counters = counter_names,
-    paragraphs = paras, units = C.units,
+    paragraphs = paras, units = C.units, page_offsets = page_offsets,
   }
   local path = out_path(C.jobname .. ".rtex.json")
   local f, err = io.open(path, "w")

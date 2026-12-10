@@ -222,8 +222,9 @@ impl LayoutStore {
         // a page whose capture bytes are unchanged keeps its decoded list (after an edit most
         // pages are): read and hash every page, decode only the others
         let mut fresh = Vec::new();
+        let mut reader = cap.page_reader()?;
         for n in 1..=cap.json.pages {
-            let bytes = cap.page_bytes(n)?;
+            let bytes = reader.read(n)?;
             let h = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -341,6 +342,116 @@ mod install_tests {
         // a page that went away is reported changed
         assert_eq!(s.install(&cap(1), vec![], 3).unwrap(), vec![2]);
         assert_eq!(s.pages.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn page_bin(n: i64, h: i64) -> Vec<u8> {
+        let json = format!(r#"{{"kind":"page","page":{n},"page_height":{h},"lines":[]}}"#);
+        DisplayList::from_json(&json).unwrap().to_binary()
+    }
+
+    /// A capture whose pages are one concatenated stream, as `RTEX_CAPTURE_PAGE_STREAM=1` writes
+    /// them, with each page's byte boundary in the JSON.
+    fn stream_capture(dir: &std::path::Path, pages: &[(i64, i64)]) -> CaptureResult {
+        let mut bytes = Vec::new();
+        let mut offsets = vec![0u64];
+        for (n, h) in pages {
+            bytes.extend_from_slice(&page_bin(*n, *h));
+            offsets.push(bytes.len() as u64);
+        }
+        std::fs::write(dir.join("main.rtex-pages.bin"), &bytes).unwrap();
+        CaptureResult {
+            out_dir: dir.to_path_buf(),
+            jobname: "main".into(),
+            json: crate::capture::CaptureJson {
+                pages: pages.len() as i64,
+                page_offsets: Some(offsets),
+                ..Default::default()
+            },
+            pdf: dir.join("main.pdf"),
+            log: dir.join("main.log"),
+            wall: std::time::Duration::ZERO,
+            exit_ok: true,
+        }
+    }
+
+    fn test_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rtex-install-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn pages_from_one_stream_are_installed_and_unchanged_ones_kept() {
+        let dir = test_dir("stream");
+        let mut s = LayoutStore::default();
+        let cap = stream_capture(&dir, &[(1, 100), (2, 200)]);
+        assert_eq!(s.install(&cap, vec![], 1).unwrap(), vec![1, 2]);
+        assert_eq!(s.page_height(1), Some(100));
+        assert_eq!(s.page_height(2), Some(200));
+        // page 1 is unchanged: it keeps its decoded list (the marker shows it was not parsed again)
+        s.pages.get_mut(&1).unwrap().depth = 7;
+        let cap = stream_capture(&dir, &[(1, 100), (2, 250)]);
+        assert_eq!(s.install(&cap, vec![], 2).unwrap(), vec![2]);
+        assert_eq!(s.pages[&1].depth, 7);
+        assert_eq!(s.page_height(2), Some(250));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_reader_serves_every_page_in_any_order() {
+        let dir = test_dir("reader");
+        let cap = stream_capture(&dir, &[(1, 100), (2, 200), (3, 300)]);
+        let mut r = cap.page_reader().unwrap();
+        // backwards and repeated: the reader seeks when the next page is not where it stopped
+        assert_eq!(r.read(3).unwrap(), page_bin(3, 300));
+        assert_eq!(r.read(1).unwrap(), page_bin(1, 100));
+        assert_eq!(r.read(2).unwrap(), page_bin(2, 200));
+        assert_eq!(r.read(2).unwrap(), page_bin(2, 200));
+        assert!(r
+            .read(4)
+            .unwrap_err()
+            .to_string()
+            .contains("missing capture page 4"));
+        assert!(r.read(0).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offsets_that_do_not_cover_the_stream_are_rejected() {
+        let dir = test_dir("offsets");
+        // a stream cut short: its last boundary no longer matches the file
+        let cap = stream_capture(&dir, &[(1, 100), (2, 200)]);
+        let path = dir.join("main.rtex-pages.bin");
+        let len = std::fs::metadata(&path).unwrap().len();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(len - 1)
+            .unwrap();
+        let err = LayoutStore::default()
+            .install(&cap, vec![], 1)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid capture page offsets"), "{err}");
+        // boundaries that end inside the file
+        let mut cap = stream_capture(&dir, &[(1, 100), (2, 200)]);
+        cap.json.page_offsets = Some(vec![0, 10, 20]);
+        let err = LayoutStore::default()
+            .install(&cap, vec![], 1)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid capture page offsets"), "{err}");
+        // one boundary too many for the page count
+        let mut cap = stream_capture(&dir, &[(1, 100)]);
+        cap.json.page_offsets = Some(vec![0, 1, 2]);
+        let err = LayoutStore::default()
+            .install(&cap, vec![], 1)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid capture page offsets"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

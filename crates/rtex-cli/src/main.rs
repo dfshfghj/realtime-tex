@@ -144,8 +144,14 @@ enum Cmd {
     },
     /// Compare two PDFs for typesetting equality (content streams, fonts, images; metadata ignored).
     PdfCompare { a: PathBuf, b: PathBuf },
-    /// Convert a binary display list to its JSON mirror.
-    Dl2json { file: PathBuf },
+    /// Convert binary display lists to their JSON mirror: one list, or every page of a pass's
+    /// concatenated page stream.
+    Dl2json {
+        file: PathBuf,
+        /// Page of a concatenated page stream (1-based); default: every page, as an array.
+        #[arg(long)]
+        page: Option<usize>,
+    },
     /// Check the installation: rtex's support files and LuaLaTeX. Exit status 1 when the
     /// support files are missing, 2 when LuaLaTeX is.
     Doctor,
@@ -315,11 +321,7 @@ fn main() -> anyhow::Result<()> {
         Cmd::Doctor => {
             doctor();
         }
-        Cmd::Dl2json { file } => {
-            let bytes = std::fs::read(&file)?;
-            let dl = rtex_dl::DisplayList::from_binary(&bytes)?;
-            println!("{}", serde_json::to_string_pretty(&dl)?);
-        }
+        Cmd::Dl2json { file, page } => dl2json(&file, page)?,
         Cmd::Bench {
             project,
             categories,
@@ -361,6 +363,83 @@ fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// `rtex dl2json`: a binary display list as JSON. A pass writes every page's list into one
+/// stream (`main.rtex-pages.bin`), so a file may hold several lists: without `page`, all of them
+/// are printed as an array; with it, just that page (1-based).
+fn dl2json(file: &std::path::Path, page: Option<usize>) -> anyhow::Result<()> {
+    let bytes = std::fs::read(file)?;
+    let ranges = display_list_ranges(&bytes)?;
+    anyhow::ensure!(
+        !ranges.is_empty(),
+        "{} holds no display list",
+        file.display()
+    );
+    let decode = |r: &std::ops::Range<usize>| rtex_dl::DisplayList::from_binary(&bytes[r.clone()]);
+    match page {
+        Some(n) => {
+            let r = n
+                .checked_sub(1)
+                .and_then(|i| ranges.get(i))
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{} holds {} display list(s), not {n}",
+                        file.display(),
+                        ranges.len()
+                    )
+                })?;
+            println!("{}", serde_json::to_string_pretty(&decode(r)?)?);
+        }
+        None if ranges.len() == 1 => {
+            println!("{}", serde_json::to_string_pretty(&decode(&ranges[0])?)?);
+        }
+        None => {
+            let mut all = Vec::with_capacity(ranges.len());
+            for r in &ranges {
+                all.push(decode(r)?);
+            }
+            println!("{}", serde_json::to_string_pretty(&all)?);
+        }
+    }
+    Ok(())
+}
+
+/// The byte ranges of the display lists in `bytes`: one, or several concatenated ones. Each
+/// list's 16-byte header carries its own total length (offset 8), so a page stream splits
+/// without the capture's `page_offsets`. A trailing list cut short (a pass that was killed) is
+/// reported on stderr and left out, so the complete pages stay readable.
+fn display_list_ranges(bytes: &[u8]) -> anyhow::Result<Vec<std::ops::Range<usize>>> {
+    let mut ranges = Vec::new();
+    let mut off = 0;
+    while off < bytes.len() {
+        let rest = &bytes[off..];
+        match list_length(rest) {
+            Some(total) => {
+                ranges.push(off..off + total);
+                off += total;
+            }
+            None => {
+                anyhow::ensure!(!ranges.is_empty(), "not a display list at byte {off}");
+                eprintln!(
+                    "warning: ignoring the {} byte(s) at byte {off}: an incomplete display list",
+                    rest.len()
+                );
+                break;
+            }
+        }
+    }
+    Ok(ranges)
+}
+
+/// The total length of the display list at the start of `b`, from its header, when the whole
+/// list is present.
+fn list_length(b: &[u8]) -> Option<usize> {
+    if b.len() < 16 || &b[..4] != b"RTDL" {
+        return None;
+    }
+    let total = u32::from_le_bytes([b[8], b[9], b[10], b[11]]) as usize;
+    (total >= 16 && total <= b.len()).then_some(total)
 }
 
 /// `rtex doctor`: where the support files and LuaLaTeX are. Exits 1 without the support files,
@@ -478,5 +557,48 @@ mod tests {
     fn serve_accepts_both_timeouts_in_milliseconds() {
         let parsed = serve_args(&["--compile-timeout-ms", "2000", "--pass-timeout-ms", "8000"]);
         assert_eq!(parsed, (Some(2000), Some(8000)));
+    }
+
+    fn page_list(page: i64, height: i64) -> Vec<u8> {
+        let json = format!(r#"{{"kind":"page","page":{page},"page_height":{height},"lines":[]}}"#);
+        rtex_dl::DisplayList::from_json(&json).unwrap().to_binary()
+    }
+
+    #[test]
+    fn a_page_stream_splits_at_each_list_header() {
+        let (a, b) = (page_list(1, 100), page_list(2, 200));
+        assert_eq!(display_list_ranges(&a).unwrap(), vec![0..a.len()]);
+        let mut stream = a.clone();
+        stream.extend_from_slice(&b);
+        assert_eq!(
+            display_list_ranges(&stream).unwrap(),
+            vec![0..a.len(), a.len()..a.len() + b.len()]
+        );
+        // a stream cut inside its second list: the complete pages stay readable
+        assert_eq!(
+            display_list_ranges(&stream[..stream.len() - 1]).unwrap(),
+            vec![0..a.len()]
+        );
+        // nothing complete at all: a cut header, and a file that is not a display list
+        assert!(display_list_ranges(&stream[..12]).is_err());
+        assert!(display_list_ranges(b"not a display list").is_err());
+        assert!(display_list_ranges(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn dl2json_takes_an_optional_page() {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec!["rtex", "dl2json", "f.bin"];
+            argv.extend_from_slice(extra);
+            match Cli::try_parse_from(argv)
+                .expect("dl2json arguments parse")
+                .cmd
+            {
+                Cmd::Dl2json { file, page } => (file, page),
+                _ => panic!("expected the dl2json subcommand"),
+            }
+        };
+        assert_eq!(parse(&[]), (PathBuf::from("f.bin"), None));
+        assert_eq!(parse(&["--page", "3"]), (PathBuf::from("f.bin"), Some(3)));
     }
 }

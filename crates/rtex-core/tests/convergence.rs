@@ -148,18 +148,11 @@ fn converged_layout_equals_fresh_instrumented_run() {
                 .ok()
         })
         .expect("a pass directory");
-    for n in 1..=fresh.capture.json.pages {
-        let a = std::fs::read(session_out.join(format!("main.rtex-page{n}.bin"))).unwrap();
-        let b = std::fs::read(
-            root.join("fresh-out")
-                .join(format!("main.rtex-page{n}.bin")),
-        )
-        .unwrap();
-        assert_eq!(
-            a, b,
-            "page {n} display list differs between converged session layout and fresh run"
-        );
-    }
+    assert!(
+        std::fs::read(session_out.join("main.rtex-pages.bin")).unwrap()
+            == std::fs::read(fresh.capture.out_dir.join("main.rtex-pages.bin")).unwrap(),
+        "page display lists differ between converged session layout and fresh run"
+    );
     let a: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(session_out.join("main.rtex.json")).unwrap())
             .unwrap();
@@ -168,6 +161,7 @@ fn converged_layout_equals_fresh_instrumented_run() {
     )
     .unwrap();
     assert_eq!(a["paragraphs"], b["paragraphs"]);
+    assert_eq!(a["page_offsets"], b["page_offsets"]);
     assert!(versions.layout_version >= 2);
     // and the PDFs are equal (instrumented vs instrumented, different runs)
     let d = rtex_verify_compare(
