@@ -798,7 +798,7 @@ fn what_makes_a_normal_start() {
         ),
         (
             "damaged page file",
-            Box::new(|d, _| std::fs::write(d.join("main.rtex-page1.bin"), b"junk").unwrap()),
+            Box::new(|d, _| std::fs::write(d.join("main.rtex-pages.bin"), b"junk").unwrap()),
         ),
         ("preamble", Box::new(|_, _| {})),
     ];

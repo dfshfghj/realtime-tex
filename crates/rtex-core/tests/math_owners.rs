@@ -604,10 +604,7 @@ fn unset_matches_baseline_display_lists() {
     tl.rtex_texdir = Path::new(&baseline).canonicalize().unwrap();
     let old = run_capture(&tl, &project, "main.tex", &root.join("baseline"), true).unwrap();
     assert!(old.exit_ok);
-    assert_eq!(
-        std::fs::read(current.out_dir.join("main.rtex-page1.bin")).unwrap(),
-        std::fs::read(old.out_dir.join("main.rtex-page1.bin")).unwrap()
-    );
+    assert_eq!(current.page_bytes(1).unwrap(), old.page_bytes(1).unwrap());
     let mut server =
         FastServer::spawn(&tl, &project, &root.join("serve-old"), &preamble, 1, None).unwrap();
     server.set_context(1, &ctx).unwrap();

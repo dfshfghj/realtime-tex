@@ -81,18 +81,11 @@ fn assert_layout_equals_fresh_run(tl: &TexLive, s: &Session, root: &Path) {
                 .ok()
         })
         .expect("a pass directory");
-    for n in 1..=fresh.capture.json.pages {
-        let a = std::fs::read(session_out.join(format!("main.rtex-page{n}.bin"))).unwrap();
-        let b = std::fs::read(
-            root.join("fresh-out")
-                .join(format!("main.rtex-page{n}.bin")),
-        )
-        .unwrap();
-        assert_eq!(
-            a, b,
-            "page {n} display list differs between converged session layout and fresh run"
-        );
-    }
+    assert!(
+        std::fs::read(session_out.join("main.rtex-pages.bin")).unwrap()
+            == std::fs::read(fresh.capture.out_dir.join("main.rtex-pages.bin")).unwrap(),
+        "page display lists differ between converged session layout and fresh run"
+    );
     // the paragraphs of the table of contents come from the .toc of the pass directory; on Windows
     // TeX may write its drive letter in the other case
     let paragraphs = |dir: &Path| {
@@ -105,6 +98,15 @@ fn assert_layout_equals_fresh_run(tl: &TexLive, s: &Session, root: &Path) {
     assert_eq!(
         paragraphs(&session_out),
         paragraphs(&root.join("fresh-out"))
+    );
+    // the page boundaries of the stream follow the same pages
+    let page_offsets = |dir: &Path| {
+        let json = std::fs::read_to_string(dir.join("main.rtex.json")).unwrap();
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()["page_offsets"].take()
+    };
+    assert_eq!(
+        page_offsets(&session_out),
+        page_offsets(&root.join("fresh-out"))
     );
     // and the PDFs are equal (instrumented vs instrumented, different runs)
     let d = rtex_verify_compare(

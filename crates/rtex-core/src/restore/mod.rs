@@ -136,9 +136,17 @@ pub fn save(
             &cap.out_dir.join(format!("{job}.rtex.json")),
             &dir.join(format!("{job}.rtex.json")),
         )?;
-        for n in 1..=cap.json.pages {
-            let f = format!("{job}.rtex-page{n}.bin");
-            link_or_copy(&cap.out_dir.join(&f), &dir.join(&f))?;
+        if cap.json.page_offsets.is_some() {
+            // the pass wrote its pages into one stream (`page_offsets` names the boundaries)
+            if cap.json.pages > 0 {
+                let f = format!("{job}.rtex-pages.bin");
+                link_or_copy(&cap.out_dir.join(&f), &dir.join(&f))?;
+            }
+        } else {
+            for n in 1..=cap.json.pages {
+                let f = format!("{job}.rtex-page{n}.bin");
+                link_or_copy(&cap.out_dir.join(&f), &dir.join(&f))?;
+            }
         }
         link_or_copy(layout_pdf, &dir.join(format!("{job}.pdf")))?;
         std::fs::copy(&cap.log, dir.join(format!("{job}.log")))
@@ -429,6 +437,50 @@ mod tests {
                 ino(&cap.out_dir.join("main.rtex-page1.bin"))
             );
         }
+    }
+
+    #[test]
+    fn save_links_the_page_stream_when_the_pass_wrote_one() {
+        let root = tmp("stream");
+        let out = root.join("pass-0");
+        std::fs::create_dir_all(&out).unwrap();
+        for (name, text) in [
+            ("main.rtex.json", "{\"pages\": 2, \"page_offsets\": [0, 8, 16]}"),
+            ("main.rtex-pages.bin", "page onepage two"),
+            ("main.log", "log"),
+            ("main.aux", "\\relax"),
+            ("main.pdf", "pass pdf"),
+        ] {
+            std::fs::write(out.join(name), text).unwrap();
+        }
+        let cap = CaptureResult {
+            out_dir: out.clone(),
+            jobname: "main".into(),
+            json: crate::capture::CaptureJson {
+                pages: 2,
+                page_offsets: Some(vec![0, 8, 16]),
+                ..Default::default()
+            },
+            pdf: out.join("main.pdf"),
+            log: out.join("main.log"),
+            wall: std::time::Duration::ZERO,
+            exit_ok: true,
+        };
+        let pdf = root.join("layout-1.pdf");
+        std::fs::write(&pdf, "layout pdf").unwrap();
+        let restore = root.join("restore");
+        let dir = save(&restore, &cap, &pdf, &texts(), manifest()).unwrap();
+        assert!(dir.join("main.rtex-pages.bin").is_file());
+        assert_eq!(
+            std::fs::read(dir.join("main.rtex-pages.bin")).unwrap(),
+            b"page onepage two"
+        );
+        assert!(!dir.join("main.rtex-page1.bin").exists());
+        assert!(
+            std::fs::read_to_string(dir.join("main.rtex.json"))
+                .unwrap()
+                .contains("page_offsets")
+        );
     }
 
     #[test]

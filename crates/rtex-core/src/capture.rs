@@ -208,6 +208,9 @@ pub struct CaptureJson {
     pub version: i64,
     pub jobname: String,
     pub pages: i64,
+    /// Byte boundaries of the page display lists in the background pass's page stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_offsets: Option<Vec<u64>>,
     #[serde(default)]
     pub engine: Option<String>,
     #[serde(default)]
@@ -287,13 +290,80 @@ impl CaptureResult {
     }
     /// The capture's binary display list of page `n`.
     pub fn page_bytes(&self, n: i64) -> Result<Vec<u8>> {
-        let p = self
-            .out_dir
-            .join(format!("{}.rtex-page{}.bin", self.jobname, n));
-        std::fs::read(&p).with_context(|| format!("reading {}", p.display()))
+        self.page_reader()?.read(n)
+    }
+    pub(crate) fn page_reader(&self) -> Result<PageReader<'_>> {
+        let stream = if let Some(offsets) = &self.json.page_offsets {
+            anyhow::ensure!(
+                i64::try_from(offsets.len())
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    == Some(self.json.pages)
+                    && offsets.first() == Some(&0),
+                "invalid capture page offsets"
+            );
+            if self.json.pages > 0 {
+                let path = self
+                    .out_dir
+                    .join(format!("{}.rtex-pages.bin", self.jobname));
+                let file = std::fs::File::open(&path)
+                    .with_context(|| format!("opening {}", path.display()))?;
+                let len = file.metadata()?.len();
+                anyhow::ensure!(
+                    offsets.last() == Some(&len) && offsets.windows(2).all(|w| w[0] <= w[1]),
+                    "invalid capture page offsets in {}",
+                    path.display()
+                );
+                Some((file, offsets.as_slice()))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        Ok(PageReader {
+            cap: self,
+            stream,
+            position: 0,
+        })
     }
     pub fn paragraph(&self, seq: i64) -> Option<&CapturedParagraph> {
         self.json.paragraphs.iter().find(|p| p.seq == seq)
+    }
+}
+
+pub(crate) struct PageReader<'a> {
+    cap: &'a CaptureResult,
+    stream: Option<(std::fs::File, &'a [u64])>,
+    position: u64,
+}
+
+impl PageReader<'_> {
+    pub(crate) fn read(&mut self, n: i64) -> Result<Vec<u8>> {
+        if let Some((file, offsets)) = &mut self.stream {
+            use std::io::{Read, Seek, SeekFrom};
+
+            anyhow::ensure!(
+                (1..=self.cap.json.pages).contains(&n),
+                "missing capture page {n}"
+            );
+            let i = usize::try_from(n)?;
+            let (start, end) = (offsets[i - 1], offsets[i]);
+            anyhow::ensure!(end > start, "missing capture page {n}");
+            if start != self.position {
+                self.position = file.seek(SeekFrom::Start(start))?;
+            }
+            let mut bytes = vec![0; usize::try_from(end - start)?];
+            file.read_exact(&mut bytes)
+                .with_context(|| format!("reading capture page {n}"))?;
+            self.position = end;
+            return Ok(bytes);
+        }
+        let path = self
+            .cap
+            .out_dir
+            .join(format!("{}.rtex-page{n}.bin", self.cap.jobname));
+        std::fs::read(&path).with_context(|| format!("reading {}", path.display()))
     }
 }
 
@@ -417,8 +487,11 @@ pub fn capture_command(
             crate::paths::tex(&out_dir)
         ))
         .env("RTEX_CAPTURE_DIR", &out_dir)
+        .env(
+            "RTEX_CAPTURE_PAGE_STREAM",
+            if instrumented { "1" } else { "0" },
+        )
         .env("RTEX_UNIT_ENVS", unit_envs);
-    let _ = instrumented;
     Ok((cmd, jobname, out_dir))
 }
 
