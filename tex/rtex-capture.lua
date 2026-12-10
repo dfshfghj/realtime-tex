@@ -292,7 +292,6 @@ end
 -- para/begin hook: start of a paragraph (horizontal mode just entered).
 function C.parbegin()
   local nest = tex.nest.ptr
-  local ep = tex.gettoks("everypar")
   local cur = C.cur
   note_runin(cur)
   -- a top-level paragraph starting inside a group: font and color from outside the group
@@ -529,7 +528,7 @@ function C.finish()
   local path = out_path(C.jobname .. ".rtex.json")
   local f, err = io.open(path, "w")
   if not f then error("rtex-capture: cannot write " .. path .. ": " .. tostring(err)) end
-  f:write(json.encode(out))
+  f:write(json.encode(out, true))
   f:close()
   texio.write_nl("term and log", string.format("rtex-capture: %d paragraphs, %d units, %d pages written", #paras, #C.units, C.page))
 end

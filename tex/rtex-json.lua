@@ -36,7 +36,7 @@ end
 
 -- The output goes to `buf` (pieces 1..nb): page display lists have hundreds of thousands of
 -- pieces, and `#buf` per append costs a binary search each time.
-local buf, nb
+local buf, nb, object_keys
 local function encode_value(v)
   local tv = type(v)
   if tv == "number" then nb = nb + 1; buf[nb] = num(v)
@@ -74,11 +74,25 @@ local function encode_value(v)
     else
       nb = nb + 1; buf[nb] = "{"
       local keys, nk = {}, 0
-      for k in next, v do nk = nk + 1; keys[nk] = tostring(k) end
+      for k in next, v do
+        nk = nk + 1
+        keys[nk] = type(k) == "string" and k or tostring(k)
+      end
       sort(keys)
       for i = 1, nk do
         local k = keys[i]
-        nb = nb + 1; buf[nb] = (i > 1 and ',"' or '"') .. esc(k) .. '":'
+        nb = nb + 1
+        if object_keys then
+          local quoted = object_keys[k]
+          if not quoted then
+            local key = '"' .. esc(k) .. '":'
+            quoted = { key, "," .. key }
+            object_keys[k] = quoted
+          end
+          buf[nb] = quoted[i == 1 and 1 or 2]
+        else
+          buf[nb] = (i > 1 and ',"' or '"') .. esc(k) .. '":'
+        end
         encode_value(v[k] == nil and v[tonumber(k)] or v[k])
       end
       nb = nb + 1; buf[nb] = "}"
@@ -87,12 +101,13 @@ local function encode_value(v)
   elseif tv == "boolean" then nb = nb + 1; buf[nb] = v and "true" or "false"
   else nb = nb + 1; buf[nb] = '"' .. esc(tostring(v)) .. '"' end
 end
-function M.encode(v)
-  local outer, outer_n = buf, nb -- reentrant (a __tostring calling encode)
-  buf, nb = {}, 0
+-- Large captures repeat the same keys across units, paragraphs and placements.
+function M.encode(v, cache_keys)
+  local outer, outer_n, outer_keys = buf, nb, object_keys -- reentrant (a __tostring calling encode)
+  buf, nb, object_keys = {}, 0, cache_keys and {} or nil
   encode_value(v)
   local s = concat(buf, "", 1, nb)
-  buf, nb = outer, outer_n
+  buf, nb, object_keys = outer, outer_n, outer_keys
   return s
 end
 
