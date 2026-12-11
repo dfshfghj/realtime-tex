@@ -510,13 +510,21 @@ local function out_path(name)
 end
 
 -- A unit line found on the page being shipped: its placement, and its row within the unit.
+--
+-- The rows are a flat run of numbers, PLACEMENT_STRIDE per row, in the order the rows are
+-- produced: [page, par, line, x, y, w, h, d, …]. An object per row (the obvious JSON) spent
+-- ~72 of its ~110 bytes on the field names, which a page of rows repeats 4000 times; the row
+-- number is the position within the run, so it is not stored. `CaptureJson::finalize` puts the
+-- whole record back together.
+local PLACEMENT_STRIDE = 8
 local function place_row(unit, par, line, x, y, w, h, d)
   local u = C.units[unit]
   if not u then return 0 end
   local pl = u.placements
-  local row = #pl + 1
-  pl[row] = { page = C.page, row = row, x = x, y = y, w = w, h = h, d = d, par = par, line = line }
-  return row
+  local n = #pl
+  pl[n + 1], pl[n + 2], pl[n + 3], pl[n + 4] = C.page, par, line, x
+  pl[n + 5], pl[n + 6], pl[n + 7], pl[n + 8] = y, w, h, d
+  return n // PLACEMENT_STRIDE + 1
 end
 
 -- The background runner reads page lists from one stream. Keep the byte boundaries so
@@ -585,7 +593,7 @@ function C.finish()
     if p then paras[#paras + 1] = p end
   end
   for _, u in ipairs(C.units) do
-    u.rows = #u.placements
+    u.rows = #u.placements // PLACEMENT_STRIDE
     u.attr_set = nil
   end
   local out = {

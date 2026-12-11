@@ -67,6 +67,66 @@ pub struct GroupState {
     pub color: Option<String>,
 }
 
+/// Numbers per row in the capture's flat placement run: page, par, line, x, y, w, h, d. The row
+/// number is the position in the run, so it is not written (see `place_row` in rtex-capture.lua).
+pub const PLACEMENT_STRIDE: usize = 8;
+
+/// Read a unit's placements: the flat run of numbers the capture writes, or the array of objects
+/// an older capture wrote (`page`, `row`, …).
+fn de_placements<'de, D>(d: D) -> Result<Vec<Placement>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    let raw = Vec::<serde_json::Value>::deserialize(d)?;
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    if raw[0].is_object() {
+        return raw
+            .into_iter()
+            .map(|v| serde_json::from_value(v).map_err(D::Error::custom))
+            .collect();
+    }
+    let nums: Vec<i64> = raw
+        .into_iter()
+        .map(|v| {
+            v.as_i64()
+                .ok_or_else(|| D::Error::custom("placement value is not an integer"))
+        })
+        .collect::<Result<_, _>>()?;
+    if nums.len() % PLACEMENT_STRIDE != 0 {
+        return Err(D::Error::custom(
+            "placement run length is not a multiple of 8",
+        ));
+    }
+    Ok(nums
+        .chunks(PLACEMENT_STRIDE)
+        .enumerate()
+        .map(|(i, n)| Placement {
+            page: n[0],
+            row: i as i64 + 1,
+            par: n[1],
+            line: n[2],
+            x: n[3],
+            y: n[4],
+            w: n[5],
+            h: n[6],
+            d: n[7],
+        })
+        .collect())
+}
+
+/// The same for a paragraph's optional placements (absent means the pass recorded none).
+fn de_placements_opt<'de, D>(d: D) -> Result<Option<Vec<Placement>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = de_placements(d)?;
+    Ok(if v.is_empty() { None } else { Some(v) })
+}
+
+
 /// A fast-path unit as seen by the capture run: a top-level paragraph, a block environment
 /// or a heading, with the state in force when it began and where its rows were shipped.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -90,7 +150,7 @@ pub struct CapturedUnit {
     pub nest: i64,
     #[serde(default)]
     pub seqs: Vec<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_placements")]
     pub placements: Vec<Placement>,
     #[serde(default)]
     pub rows: i64,
@@ -181,7 +241,7 @@ pub struct CapturedParagraph {
     pub flags: BTreeMap<String, i64>,
     #[serde(default)]
     pub begin: Option<ParaBegin>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_placements_opt")]
     pub placements: Option<Vec<Placement>>,
 }
 
