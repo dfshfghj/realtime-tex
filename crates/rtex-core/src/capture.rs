@@ -201,6 +201,12 @@ pub struct CapturedUnit {
     pub glues: BTreeMap<String, Vec<f64>>,
     #[serde(default)]
     pub parshape: Option<serde_json::Value>,
+    /// The context block (`ints` … `parshape`) is the previous unit's: the fields are absent from
+    /// the capture and `finalize` fills them in. Context repeats from unit to unit, and it was
+    /// half of the capture JSON. It is an encoding detail, so it is not part of what a
+    /// `CaptureJson` says: `finalize` resolves it and nothing serialises it.
+    #[serde(default, skip_serializing)]
+    pub ctx_same: bool,
     /// Absolute counter values at unit begin (filled by `CaptureJson::finalize`).
     #[serde(skip)]
     pub abs_counters: BTreeMap<String, i64>,
@@ -239,6 +245,9 @@ pub struct CapturedParagraph {
     pub everypar: String,
     #[serde(default)]
     pub flags: BTreeMap<String, i64>,
+    /// The context block is the previous paragraph's (see `CapturedUnit::ctx_same`).
+    #[serde(default, skip_serializing)]
+    pub ctx_same: bool,
     #[serde(default)]
     pub begin: Option<ParaBegin>,
     #[serde(default, deserialize_with = "de_placements_opt")]
@@ -297,7 +306,15 @@ impl CaptureJson {
     }
 
     /// Reconstruct absolute counter values from the per-unit deltas (units are in document order).
+    ///
+    /// The context block (`ints`, `dims`, `glues`, `nfss`, `color`, `everypar`, `parshape`) arrives
+    /// as a delta too: the capture leaves it out of every record whose block equals the last full
+    /// one and sets `ctx_same`. Both lists are in document order, so a single pass forward fills
+    /// the missing blocks in — the resulting struct is exactly what the capture used to write in
+    /// full, which is what every reader of a `CaptureJson` sees.
     pub fn finalize(&mut self) {
+        expand_unit_ctx(&mut self.units);
+        expand_par_ctx(&mut self.paragraphs);
         let mut acc: BTreeMap<String, i64> = BTreeMap::new();
         let mut fmt: BTreeMap<String, String> = BTreeMap::new();
         let mut mac: BTreeMap<String, String> = BTreeMap::new();
@@ -330,6 +347,68 @@ impl CaptureJson {
     }
     pub fn unit(&self, uid: i64) -> Option<&CapturedUnit> {
         self.units.iter().find(|u| u.uid == uid)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct UnitCtx {
+    ints: BTreeMap<String, i64>,
+    dims: BTreeMap<String, i64>,
+    glues: BTreeMap<String, Vec<f64>>,
+    nfss: Nfss,
+    color: Option<String>,
+    everypar: String,
+    parshape: Option<serde_json::Value>,
+}
+
+/// Fill in the context blocks a `ctx_same` unit left out (see `CaptureJson::finalize`). A record
+/// that carries its own block keeps it: it is the one the following `ctx_same` records copy.
+fn expand_unit_ctx(units: &mut [CapturedUnit]) {
+    let mut prev = UnitCtx::default();
+    for u in units {
+        if u.ctx_same {
+            u.ints = prev.ints.clone();
+            u.dims = prev.dims.clone();
+            u.glues = prev.glues.clone();
+            u.nfss = prev.nfss.clone();
+            u.color = prev.color.clone();
+            u.everypar = prev.everypar.clone();
+            u.parshape = prev.parshape.clone();
+        } else {
+            prev = UnitCtx {
+                ints: u.ints.clone(),
+                dims: u.dims.clone(),
+                glues: u.glues.clone(),
+                nfss: u.nfss.clone(),
+                color: u.color.clone(),
+                everypar: u.everypar.clone(),
+                parshape: u.parshape.clone(),
+            };
+        }
+    }
+}
+
+/// The same for paragraphs, whose block has no font or colour of its own (`begin` carries those).
+fn expand_par_ctx(paras: &mut [CapturedParagraph]) {
+    let mut ints: BTreeMap<String, i64> = BTreeMap::new();
+    let mut dims: BTreeMap<String, i64> = BTreeMap::new();
+    let mut glues: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut everypar = String::new();
+    let mut parshape: Option<serde_json::Value> = None;
+    for p in paras {
+        if p.ctx_same {
+            p.ints = ints.clone();
+            p.dims = dims.clone();
+            p.glues = glues.clone();
+            p.everypar = everypar.clone();
+            p.parshape = parshape.clone();
+        } else {
+            ints = p.ints.clone();
+            dims = p.dims.clone();
+            glues = p.glues.clone();
+            everypar = p.everypar.clone();
+            parshape = p.parshape.clone();
+        }
     }
 }
 

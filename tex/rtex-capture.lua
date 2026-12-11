@@ -584,6 +584,89 @@ function C.index_command(cmd)
   end
 end
 
+-- Context blocks repeat from unit to unit: a TFM book's 499 paragraphs share one \hsize,
+-- \parindent, tolerance, font and \everypar. They were 49 % of the capture JSON (700 KB of
+-- 1.4 MB), so a record whose block equals the previous record's is written as `ctx_same` with the
+-- fields left out; CaptureJson::finalize() in Rust carries them forward. The fields are stripped
+-- here, at the end, rather than when the record is opened: the live record's nfss and color are
+-- written again by C.parbegin when a paragraph starts inside a group.
+local UNIT_CTX = { "ints", "dims", "glues", "nfss", "color", "everypar", "parshape" }
+local PAR_CTX = { "ints", "dims", "glues", "everypar", "parshape" }
+
+-- Comparing two blocks is the whole cost of the delta: a generic deep compare over ~75 values
+-- cost 36 ms on a 499-unit book, more than half of what the smaller document saved. The parameter
+-- names are known (`INT_PARAMS` …), so the compare walks them directly: no recursion, no `pairs`.
+local NFSS_KEYS = { "enc", "family", "series", "shape", "size", "baselineskip" }
+
+local function same_nums(a, b, keys)
+  for i = 1, #keys do
+    local k = keys[i]
+    if a[k] ~= b[k] then return false end
+  end
+  return true
+end
+
+local function same_glues(a, b)
+  for i = 1, #GLUE_PARAMS do
+    local k = GLUE_PARAMS[i]
+    local x, y = a[k], b[k]
+    if x ~= y then
+      if x == nil or y == nil then return false end
+      for j = 1, 5 do if x[j] ~= y[j] then return false end end
+    end
+  end
+  return true
+end
+
+local function same_nfss(a, b)
+  if a == nil or b == nil then return a == b end
+  for i = 1, #NFSS_KEYS do
+    local k = NFSS_KEYS[i]
+    if a[k] ~= b[k] then return false end
+  end
+  return true
+end
+
+local function same_parshape(a, b)
+  if a == b then return true end
+  if a == nil or b == nil then return false end
+  for k, v in pairs(a) do if v ~= b[k] then return false end end
+  for k in pairs(b) do if a[k] == nil then return false end end
+  return true
+end
+
+local function same_block(a, b, with_font)
+  return same_nums(a.ints, b.ints, INT_PARAMS)
+    and same_nums(a.dims, b.dims, DIM_PARAMS)
+    and same_glues(a.glues, b.glues)
+    and a.everypar == b.everypar
+    and same_parshape(a.parshape, b.parshape)
+    and (not with_font or (same_nfss(a.nfss, b.nfss) and a.color == b.color))
+end
+
+-- `list` in document order: the first record keeps its block, and every record that equals the
+-- last full one drops it.
+local function dedup_context(list, fields, with_font)
+  local prev
+  for i = 1, #list do
+    local rec = list[i]
+    if prev ~= nil and same_block(prev, rec, with_font) then
+      for j = 1, #fields do rec[fields[j]] = nil end
+      rec.ctx_same = true
+    else
+      prev = rec
+    end
+  end
+end
+
+-- The delta can be switched off entirely with RTEX_CAPTURE_NO_DELTA=1, which writes every record
+-- in full (the shape the capture had before the delta). Nothing should ever need it — a record
+-- whose block *differs* from the previous one is written in full anyway, so a changing field can
+-- never be lost — but it is the escape hatch, and it is the oracle for a check that every fixture
+-- must produce the same finalised capture with the delta on and off, which is what catches the
+-- Lua field lists below drifting apart from the Rust `finalize`.
+local NO_DELTA = os.getenv("RTEX_CAPTURE_NO_DELTA") == "1"
+
 function C.finish()
   if C.cur then unit_close() end
   if page_stream then assert(page_stream:close()) end
@@ -591,6 +674,10 @@ function C.finish()
   for seq = 1, C.seq do
     local p = C.paras[seq]
     if p then paras[#paras + 1] = p end
+  end
+  if not NO_DELTA then
+    dedup_context(C.units, UNIT_CTX, true)
+    dedup_context(paras, PAR_CTX, false)
   end
   for _, u in ipairs(C.units) do
     u.rows = #u.placements // PLACEMENT_STRIDE
