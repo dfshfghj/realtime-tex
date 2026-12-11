@@ -667,6 +667,31 @@ end
 -- Lua field lists below drifting apart from the Rust `finalize`.
 local NO_DELTA = os.getenv("RTEX_CAPTURE_NO_DELTA") == "1"
 
+-- A paragraph's `begin` carries the state it started in; only `line` and `unit` differ from one
+-- paragraph to the next, so the rest is written once and carried forward by the reader.
+local BEGIN_SAME = { "nest", "file", "font", "nfss", "color", "mathversion", "nobreak" }
+local function same_begin(a, b)
+  if a.nest ~= b.nest or a.file ~= b.file or a.font ~= b.font
+    or a.color ~= b.color or a.mathversion ~= b.mathversion or a.nobreak ~= b.nobreak then
+    return false
+  end
+  return same_nfss(a.nfss, b.nfss)
+end
+local function dedup_begin(paras)
+  local prev
+  for i = 1, #paras do
+    local b = paras[i].begin
+    if b then
+      if prev ~= nil and same_begin(prev, b) then
+        for j = 1, #BEGIN_SAME do b[BEGIN_SAME[j]] = nil end
+        b.begin_same = true
+      else
+        prev = b
+      end
+    end
+  end
+end
+
 function C.finish()
   if C.cur then unit_close() end
   if page_stream then assert(page_stream:close()) end
@@ -678,6 +703,7 @@ function C.finish()
   if not NO_DELTA then
     dedup_context(C.units, UNIT_CTX, true)
     dedup_context(paras, PAR_CTX, false)
+    dedup_begin(paras)
   end
   for _, u in ipairs(C.units) do
     u.rows = #u.placements // PLACEMENT_STRIDE

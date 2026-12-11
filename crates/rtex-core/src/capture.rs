@@ -22,6 +22,8 @@ pub struct Nfss {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ParaBegin {
     pub line: i64,
+    /// Defaulted because a `begin_same` paragraph omits it (see `begin_same`).
+    #[serde(default)]
     pub nest: i64,
     #[serde(default)]
     pub file: Option<String>,
@@ -39,6 +41,11 @@ pub struct ParaBegin {
     /// Unit the paragraph belongs to.
     #[serde(default)]
     pub unit: Option<i64>,
+    /// The state fields (everything but `line` and `unit`) are the previous paragraph's: the
+    /// capture leaves them out and `finalize` fills them in. A paragraph's font, colour and
+    /// `\everypar` change far less often than there are paragraphs.
+    #[serde(default, skip_serializing)]
+    pub begin_same: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -315,6 +322,7 @@ impl CaptureJson {
     pub fn finalize(&mut self) {
         expand_unit_ctx(&mut self.units);
         expand_par_ctx(&mut self.paragraphs);
+        expand_begin(&mut self.paragraphs);
         let mut acc: BTreeMap<String, i64> = BTreeMap::new();
         let mut fmt: BTreeMap<String, String> = BTreeMap::new();
         let mut mac: BTreeMap<String, String> = BTreeMap::new();
@@ -408,6 +416,28 @@ fn expand_par_ctx(paras: &mut [CapturedParagraph]) {
             glues = p.glues.clone();
             everypar = p.everypar.clone();
             parshape = p.parshape.clone();
+        }
+    }
+}
+
+/// Fill in the state fields a `begin_same` paragraph left out: everything but `line` and `unit`,
+/// which every paragraph writes for itself.
+fn expand_begin(paras: &mut [CapturedParagraph]) {
+    let mut prev: Option<ParaBegin> = None;
+    for p in paras {
+        let Some(b) = p.begin.as_mut() else { continue };
+        if b.begin_same {
+            if let Some(q) = &prev {
+                b.nest = q.nest;
+                b.file = q.file.clone();
+                b.font = q.font;
+                b.nfss = q.nfss.clone();
+                b.color = q.color.clone();
+                b.mathversion = q.mathversion.clone();
+                b.nobreak = q.nobreak;
+            }
+        } else {
+            prev = Some(b.clone());
         }
     }
 }
